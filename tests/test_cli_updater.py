@@ -81,5 +81,6 @@ def test_check_for_update_with_fake_fetch():
     newer = lambda timeout: {"tag_name": "v99.0.0", "html_url": "https://example/r", "body": "notes"}
     same = lambda timeout: {"tag_name": f"v{__version__}"}
     info = updater.check_for_update(fetch=newer)
+    assert info is not None          # also tells the type checker info isn't None below
     assert info.latest_version == "99.0.0" and info.url == "https://example/r"
     assert updater.check_for_update(fetch=same) is None

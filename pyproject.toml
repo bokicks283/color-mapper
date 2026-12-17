@@ -44,6 +44,7 @@ dependencies = [
 dev = [
     "pytest>=8",
     "pyinstaller>=6.6",
+    "pyright>=1.1.390",   # static type checker (same engine as VS Code's Pylance)
 ]
 
 [project.scripts]
@@ -69,3 +70,12 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.pyright]
+# Static type checking. Pylance (VS Code's Python extension) IS pyright, and it
+# reads this section, so the editor and `pyright` on the command line report
+# exactly the same problems. Run it with:  pyright
+# "basic" catches real mistakes without demanding a type on every variable.
+typeCheckingMode = "basic"
+include = ["src", "tests", "scripts"]
+pythonVersion = "3.12"

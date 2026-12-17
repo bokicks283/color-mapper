@@ -34,6 +34,11 @@ from __future__ import annotations
 
 import numpy as np
 
+# A "type alias": a name for a type we use everywhere. ``RGB`` reads better
+# than ``tuple[int, int, int]``, and if it ever changes, it changes here only.
+# Note: plain Python ``int``s, not numpy integers (see core.representative_rgb).
+RGB = tuple[int, int, int]
+
 # ---------------------------------------------------------------------------
 # The 8 slots
 # ---------------------------------------------------------------------------
@@ -42,7 +47,7 @@ import numpy as np
 SLOT_KEYS: tuple[str, ...] = ("R", "G", "B", "C", "M", "Y", "W", "K")
 
 # The exact corner color (sRGB 0-255) each slot writes into the mask.
-SLOT_RGB: dict[str, tuple[int, int, int]] = {
+SLOT_RGB: dict[str, RGB] = {
     "R": (255, 0, 0),
     "G": (0, 255, 0),
     "B": (0, 0, 255),
@@ -154,7 +159,7 @@ def rgb_to_hex(rgb) -> str:
     return f"{r:02X}{g:02X}{b:02X}"
 
 
-def hex_to_rgb(text: str) -> tuple[int, int, int]:
+def hex_to_rgb(text: str) -> RGB:
     """``"#ff8800"`` or ``"FF8800"`` -> ``(255, 136, 0)``."""
     t = text.strip().lstrip("#")
     if len(t) != 6:

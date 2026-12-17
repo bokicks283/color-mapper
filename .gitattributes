@@ -1,0 +1,7 @@
+# Line endings: store every text file with LF in the repository. On checkout,
+# git uses each machine's native ending (CRLF on Windows, LF on Linux/macOS),
+# so nobody has to configure anything and diffs never show line-ending noise.
+* text=auto
+# Windows scripts always keep CRLF so older PowerShell/cmd handle them happily.
+*.ps1 text eol=crlf
+*.bat text eol=crlf

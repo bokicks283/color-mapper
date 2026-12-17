@@ -140,7 +140,9 @@ def test_move_color_removes_empty_group():
     proj = ColorMaskProject(img, Settings(k=2))
     proj.auto_group()
     blue = proj.color_index_of((0, 0, 255))
-    red_group = proj.labels[proj.color_index_of((255, 0, 0))]
+    red = proj.color_index_of((255, 0, 0))
+    assert blue is not None and red is not None   # narrows `int | None` to `int`
+    red_group = int(proj.labels[red])              # numpy scalar -> plain int
     proj.move_color(blue, red_group)
     assert proj.num_groups == 1
 

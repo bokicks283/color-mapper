@@ -252,7 +252,7 @@ class GroupInfo:
     """A read-only summary of one group, for display and export."""
     index: int
     slot: str
-    rep_rgb: tuple[int, int, int]      # representative (average) color
+    rep_rgb: palette.RGB                # representative (average) color
     pixel_count: int
     coverage: float                     # fraction 0..1 of counted pixels
     member_idx: np.ndarray              # indices into project.colors, by usage
@@ -373,12 +373,19 @@ class ColorMaskProject:
         members = np.flatnonzero(self.labels == g)
         return members[np.argsort(-self.counts[members], kind="stable")]
 
-    def representative_rgb(self, g: int) -> tuple[int, int, int]:
+    def representative_rgb(self, g: int) -> palette.RGB:
         """The group's color for the material parameter.
 
         It's the pixel-weighted average of the member colors, computed in
         *linear* space (averaging gamma-encoded sRGB values would come out
         too dark), then converted back to sRGB.
+
+        Typing note: ``tuple(<generator>)`` has type ``tuple[int, ...]`` -
+        "a tuple of ints of *unknown length*" - because the checker can't
+        count how many items a generator yields. Unpacking into exactly three
+        names (``r, g, b = ...``) proves there are three, so we can return
+        a ``tuple[int, int, int]``. ``int(...)`` also converts numpy's
+        ``uint8`` scalars to plain Python ints, which json.dumps needs.
         """
         members = np.flatnonzero(self.labels == g)
         if len(members) == 0:
@@ -388,7 +395,8 @@ class ColorMaskProject:
             w = np.ones(len(members))
         lin = palette.srgb_to_linear(self.colors[members])
         mean = (lin * w[:, None]).sum(axis=0) / w.sum()
-        return tuple(int(v) for v in palette.linear_to_srgb(mean))
+        r, g_, b = (int(v) for v in palette.linear_to_srgb(mean))  # g_: `g` is the group arg
+        return (r, g_, b)
 
     def _rep_lab(self, g: int) -> np.ndarray:
         return palette.srgb_to_lab(np.array(self.representative_rgb(g), dtype=np.uint8))
@@ -656,15 +664,20 @@ class ColorMaskProject:
         Returns:
             How many of this image's colors were not in the project file.
         """
-        if not isinstance(data, dict):
-            data = json.loads(Path(data).read_text(encoding="utf-8"))
-        if apply_settings and "settings" in data:
+        # Typing note: `data` is declared as `dict | str | Path`. Re-assigning
+        # it inside an `if` doesn't change its *declared* type, so later lines
+        # would still look like `data["groups"]` on a str/Path. A new variable
+        # with its own annotation gives the checker (and the reader) one clear
+        # type from here on.
+        project: dict = data if isinstance(data, dict) else \
+            json.loads(Path(data).read_text(encoding="utf-8"))
+        if apply_settings and "settings" in project:
             known = {f for f in Settings.__dataclass_fields__}
-            self.settings = Settings(**{k: v for k, v in data["settings"].items() if k in known})
+            self.settings = Settings(**{k: v for k, v in project["settings"].items() if k in known})
             self.settings.validate()
             self._update_counts()
 
-        groups = data["groups"]
+        groups = project["groups"]
         if not groups or len(groups) > MAX_GROUPS:
             raise ValueError("Project must contain 1-8 groups.")
         ref_rgb, ref_group = [], []

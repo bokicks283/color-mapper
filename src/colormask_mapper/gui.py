@@ -99,6 +99,22 @@ class App:
         # Check for updates in the background 1.5 s after startup.
         root.after(1500, lambda: self.check_updates(quiet=True))
 
+    @property
+    def proj(self) -> ColorMaskProject:
+        """The open project, for code that only runs once an image is open.
+
+        Typing note: ``self.project`` is ``ColorMaskProject | None`` (None
+        before the first image is opened). A type checker therefore flags
+        every ``self.project.something`` as "might be None". An
+        ``if self.project:`` check fixes that *inside the same function*, but
+        not inside lambdas or helpers that run later. This property states
+        the assumption once: the ``assert`` both *narrows* the type for the
+        checker (after it, the value can't be None) and fails loudly with a
+        clear message if the assumption is ever wrong at runtime.
+        """
+        assert self.project is not None, "no image is open"
+        return self.project
+
     # ------------------------------------------------------------------ UI --
 
     def _build_menu(self) -> None:
@@ -314,7 +330,7 @@ class App:
             self.refresh()
 
     def _sync_settings_from_project(self) -> None:
-        s = self.project.settings
+        s = self.proj.settings
         self.k_var.set(s.k)
         self.alpha_var.set(s.alpha_threshold)
         self.ignore_alpha_var.set(s.ignore_alpha)
@@ -326,7 +342,7 @@ class App:
         """Current preview scale factor (image px -> screen px)."""
         z = self.zoom_var.get()
         if z == "Fit":
-            p = self.project
+            p = self.proj
             return min(PREVIEW_BOX / p.width, PREVIEW_BOX / p.height)
         return float(z.rstrip("x"))
 
@@ -355,7 +371,7 @@ class App:
         self._photos.clear()
         for canvas, img in zip(self.canvases, images):
             # NEAREST keeps hard pixel edges (no blurring) - you see real pixels.
-            img = img.resize(size, Image.NEAREST)
+            img = img.resize(size, Image.Resampling.NEAREST)
             shown = board.copy()
             shown.paste(img, (0, 0), img)       # 3rd arg = use img's alpha as paste mask
             photo = ImageTk.PhotoImage(shown)
@@ -367,7 +383,7 @@ class App:
     def _highlight(self, mask: Image.Image, g: int) -> Image.Image:
         """Darken every group except ``g`` so the selection stands out."""
         arr = np.asarray(mask).copy()
-        others = (self.project.labels[self.project.inverse] != g).reshape(arr.shape[:2])
+        others = (self.proj.labels[self.proj.inverse] != g).reshape(arr.shape[:2])
         arr[others, :3] = (arr[others, :3] * 0.25).astype(np.uint8)
         return Image.fromarray(arr, "RGBA")
 
@@ -376,7 +392,7 @@ class App:
         # canvasx/canvasy add the current scroll offset to the window position.
         x = int(canvas.canvasx(event.x) / self._scale())
         y = int(canvas.canvasy(event.y) / self._scale())
-        p = self.project
+        p = self.proj
         if 0 <= x < p.width and 0 <= y < p.height:
             return x, y
         return None
@@ -414,7 +430,8 @@ class App:
         header.pack(fill="x")
         for text, width in [("Slot", 16), ("Color", 6), ("Hex (copy)", 10), ("Coverage", 9),
                             ("Actions", 26), ("Original colors in this group (right-click one to move it)", 0)]:
-            ttk.Label(header, text=text, width=width or None, foreground="#555").pack(side="left", padx=2)
+            # width="" means "natural width"; None isn't an allowed value for Tk options.
+            ttk.Label(header, text=text, width=width or "", foreground="#555").pack(side="left", padx=2)
 
         for info in p.groups():
             g = info.index
@@ -427,7 +444,7 @@ class App:
             combo = ttk.Combobox(row, values=slot_labels, textvariable=slot_var, width=13, state="readonly")
             combo.pack(side="left", padx=2)
             combo.bind("<<ComboboxSelected>>",
-                       lambda e, g=g, v=slot_var: self._edit(self.project.set_slot, g, v.get()[0]))
+                       lambda e, g=g, v=slot_var: self._edit(self.proj.set_slot, g, v.get()[0]))
 
             # Swatch: a tiny canvas showing the mask corner color + the group's color.
             sw = tk.Canvas(row, width=44, height=20, highlightthickness=1, highlightbackground="#888")
@@ -456,17 +473,17 @@ class App:
             merge_btn["menu"] = merge_menu
             merge_btn.pack(side="left", padx=2)
             ttk.Button(row, text="Split", width=5,
-                       command=lambda g=g: self._edit(self.project.split_group, g)).pack(side="left")
+                       command=lambda g=g: self._edit(self.proj.split_group, g)).pack(side="left")
 
             self._member_strip(row, info).pack(side="left", padx=6)
 
     def _merge(self, src: int, dst: int) -> None:
         self.selected = None
-        self._edit(self.project.merge_groups, src, dst)
+        self._edit(self.proj.merge_groups, src, dst)
 
     def _member_strip(self, parent, info) -> tk.Canvas:
         """Little squares for the group's most-used original colors."""
-        p = self.project
+        p = self.proj
         shown = info.member_idx[:MAX_SWATCHES]
         extra = len(info.member_idx) - len(shown)
         width = len(shown) * (SWATCH + 1) + (90 if extra else 0)
@@ -482,8 +499,11 @@ class App:
                               text=f"+{extra:,} more", fill="#555")
 
         def on_click(event):
+            # find_closest returns a *tuple* of item ids; gettags wants one id.
             hit = strip.find_closest(event.x, event.y)
-            tags = strip.gettags(hit)
+            if not hit:
+                return
+            tags = strip.gettags(hit[0])
             if tags and tags[0].startswith("c"):
                 self._color_menu(int(tags[0][1:]), event)
         strip.bind("<Button-1>", on_click)
@@ -493,7 +513,7 @@ class App:
     def _color_menu(self, color_idx: int, event) -> None:
         """Pop-up menu for one original color: move it to another group or
         give it a group of its own."""
-        p = self.project
+        p = self.proj
         current = int(p.labels[color_idx])
         menu = tk.Menu(self.root, tearoff=False)
         menu.add_command(label=f"#{palette.rgb_to_hex(p.colors[color_idx])}  "

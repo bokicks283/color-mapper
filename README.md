@@ -79,6 +79,7 @@ The project uses **Miniconda** for its dev environment. You don't need anything 
 powershell -ExecutionPolicy Bypass -File scripts\setup_dev.ps1   # creates the "colormask" env
 conda activate colormask
 pytest                                                           # run the tests
+pyright                                                          # type-check (same as VS Code's Pylance)
 colormask-mapper-gui                                             # run the editor from source
 powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1   # -> dist\ColorMaskMapper.exe
 ```
