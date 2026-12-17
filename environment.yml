@@ -1,0 +1,33 @@
+# =============================================================================
+# environment.yml  -  the Miniconda DEVELOPMENT environment.
+#
+# Create it once:     conda env create -f environment.yml
+# Update it later:    conda env update -f environment.yml --prune
+# Use it:             conda activate colormask
+#
+# (scripts/setup_dev.ps1 does all of this for you, including finding or
+#  installing Miniconda.)
+#
+# Teammates who only USE the tool never need this: they run the .exe.
+# =============================================================================
+name: colormask
+channels:
+  - conda-forge
+dependencies:
+  # Python 3.12: mature support in PyInstaller and every library we use.
+  - python=3.12
+  - pip
+  # Runtime libraries (same as [project] dependencies in pyproject.toml).
+  - numpy
+  # Use OpenBLAS (not Intel MKL) for numpy's linear algebra. MKL adds
+  # ~600 MB to the .exe and its DLLs fail to load when Python is started
+  # without `conda activate` (e.g. from the built exe or an IDE).
+  - libblas=*=*openblas
+  - pillow
+  # tkinter's underlying Tk library ships with conda's python package, so
+  # nothing extra is needed for the GUI.
+  - pip:
+      # Install THIS project in "editable" mode (-e): Python imports the code
+      # straight from src/, so edits take effect without reinstalling.
+      # The [dev] extra pulls in pytest and pyinstaller (see pyproject.toml).
+      - -e .[dev]

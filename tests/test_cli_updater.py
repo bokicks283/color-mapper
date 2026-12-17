@@ -1,0 +1,85 @@
+"""Tests for cli.py (end-to-end on temp files) and updater.py (no network)."""
+
+import json
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from colormask_mapper import __version__, cli, updater
+from conftest import TWELVE, make_stripes
+
+
+@pytest.fixture
+def texture(tmp_path):
+    path = tmp_path / "crate.png"
+    make_stripes(TWELVE).save(path)
+    return path
+
+
+def test_cli_single_file(texture, tmp_path, capsys):
+    out = tmp_path / "out"
+    assert cli.main([str(texture), "-o", str(out), "-k", "5", "--reconstruction"]) == 0
+    for name in ("crate_mask.png", "crate_colors.json", "crate_colors.txt",
+                 "crate_reconstruction.png", "crate.cmproj.json"):
+        assert (out / name).exists(), name
+    assert "[OK]" in capsys.readouterr().out
+    rep = json.loads((out / "crate_colors.json").read_text())
+    assert sum(s["used"] for s in rep["slots"]) == 5
+
+
+def test_cli_batch_folder_skips_outputs(texture, tmp_path):
+    # First run writes crate_mask.png next to the input...
+    assert cli.main([str(texture)]) == 0
+    # ...a second batch run over the folder must not process that mask.
+    assert cli.collect_images([texture.parent]) == [texture]
+
+
+def test_cli_mapping_reapply(texture, tmp_path):
+    out1, out2 = tmp_path / "a", tmp_path / "b"
+    cli.main([str(texture), "-o", str(out1)])
+    cli.main([str(texture), "-o", str(out2), "--mapping", str(out1 / "crate.cmproj.json")])
+    m1 = np.asarray(Image.open(out1 / "crate_mask.png"))
+    m2 = np.asarray(Image.open(out2 / "crate_mask.png"))
+    assert np.array_equal(m1, m2)
+
+
+def test_cli_ignore_alpha(tmp_path):
+    arr = np.asarray(make_stripes(TWELVE)).copy()
+    arr[..., 3] = 0                                   # fully transparent image
+    path = tmp_path / "ghost.png"
+    Image.fromarray(arr, "RGBA").save(path)
+    assert cli.main([str(path), "--ignore-alpha"]) == 0
+    assert (np.asarray(Image.open(tmp_path / "ghost_mask.png"))[..., 3] == 255).all()
+
+
+def test_cli_alpha_options_are_exclusive(texture):
+    with pytest.raises(SystemExit):
+        cli.main([str(texture), "--ignore-alpha", "--alpha-threshold", "4"])
+
+
+def test_cli_rejects_bad_k(texture):
+    with pytest.raises(SystemExit):
+        cli.main([str(texture), "-k", "12"])
+
+
+def test_cli_no_inputs_shows_help(capsys):
+    assert cli.main([]) == 2
+    assert "usage" in capsys.readouterr().out
+
+
+# --- updater -----------------------------------------------------------------
+
+def test_version_parsing_and_comparison():
+    assert updater.parse_version("v1.10.2") == (1, 10, 2)
+    assert updater.is_newer("1.10.0", "1.9.9")
+    assert not updater.is_newer("v1.2", "1.2.0")
+    assert not updater.is_newer("0.0.1", "0.1.0")
+
+
+def test_check_for_update_with_fake_fetch():
+    newer = lambda timeout: {"tag_name": "v99.0.0", "html_url": "https://example/r", "body": "notes"}
+    same = lambda timeout: {"tag_name": f"v{__version__}"}
+    info = updater.check_for_update(fetch=newer)
+    assert info.latest_version == "99.0.0" and info.url == "https://example/r"
+    assert updater.check_for_update(fetch=same) is None

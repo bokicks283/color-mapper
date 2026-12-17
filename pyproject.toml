@@ -1,0 +1,71 @@
+# =============================================================================
+# pyproject.toml  -  the single file that describes this Python project.
+#
+# Modern Python packaging (PEP 517/518/621) puts *everything* about a project
+# here: its name, version, dependencies, and the commands it installs.
+# `pip install .` reads this file, builds the package, and installs it.
+# =============================================================================
+
+[build-system]
+# The "build backend" is the tool pip uses to turn our source folder into an
+# installable package (a "wheel"). setuptools is the classic, reliable choice.
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "colormask-mapper"
+# The version is NOT written here. It is read from src/colormask_mapper/__init__.py
+# (see [tool.setuptools.dynamic] below) so there is exactly one place to bump it.
+dynamic = ["version"]
+description = "Convert any texture into an 8-color RGBCMYWK material-ID mask (plus the original colors) for Unreal Engine color-map materials."
+readme = "README.md"
+license = "MIT"            # SPDX license expression
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "colormask-mapper contributors" }]
+keywords = ["unreal", "texture", "mask", "color-id", "gamedev", "palette"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Multimedia :: Graphics",
+]
+
+# RUNTIME dependencies: only what the tool needs to *run*.
+# These are the only libraries that end up inside the .exe.
+dependencies = [
+    "numpy>=1.24",
+    "Pillow>=10.0",
+]
+
+[project.optional-dependencies]
+# DEV dependencies: only needed to test and build. Installed with
+#   pip install -e ".[dev]"
+# They are deliberately kept out of `dependencies` so users never get them.
+dev = [
+    "pytest>=8",
+    "pyinstaller>=6.6",
+]
+
+[project.scripts]
+# "console_scripts": pip creates a small colormask-mapper.exe launcher in your
+# environment's Scripts/ folder that calls cli.main(). Runs in a terminal.
+colormask-mapper = "colormask_mapper.cli:main"
+
+[project.gui-scripts]
+# "gui_scripts": same idea, but on Windows the launcher does NOT open a
+# console window, which is what you want for a GUI app.
+colormask-mapper-gui = "colormask_mapper.gui:main"
+
+[project.urls]
+Homepage = "https://github.com/bokicks283/colormask-mapper"
+
+[tool.setuptools.dynamic]
+version = { attr = "colormask_mapper.__version__" }
+
+[tool.setuptools.packages.find]
+# "src layout": the package lives in src/, so tests/ and scripts/ can never be
+# accidentally packaged or imported instead of the installed code.
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
