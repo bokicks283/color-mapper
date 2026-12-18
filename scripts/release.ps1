@@ -15,19 +15,51 @@
       6. Asks for confirmation, then pushes and creates the GitHub release
          with the exe attached (needs the GitHub CLI `gh`, logged in).
 
+    The confirmation in step 6 is the last chance to stop before teammates
+    see the release, so it must come from a person. If nobody can answer
+    (the script runs from a tool, a CI job, or with input piped in), the
+    script refuses to start at all, unless -Yes says publishing without a
+    question is intended.
+
 .PARAMETER Version
     The new version, MAJOR.MINOR.PATCH, e.g. 1.2.0.
 
+.PARAMETER Yes
+    Publish without asking. Use only when the decision to publish was
+    already made, e.g. when an assistant or automation runs the release
+    on your explicit request.
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Version 0.2.0
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Version 0.2.0 -Yes
 #>
 param(
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^\d+\.\d+\.\d+$')]   # rejects anything that isn't X.Y.Z
-    [string]$Version
+    [string]$Version,
+
+    # A [switch] is a true/false flag: present = true, absent = false.
+    [switch]$Yes
 )
 
 $ErrorActionPreference = "Stop"
+
+# --- 0. can we ask a person? ----------------------------------------------
+# Checked first, before anything is changed, so a refused run leaves no
+# version bump, commit or tag behind.
+#   [Console]::IsInputRedirected: true when keyboard input comes from a pipe
+#       or a tool instead of a person at a terminal. Read-Host would then read
+#       whatever is in that pipe, which is how the question used to be
+#       "answered" without anyone typing.
+#   [Environment]::UserInteractive: false for services and scheduled jobs.
+$canAsk = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
+if (-not $Yes -and -not $canAsk) {
+    Write-Host "This session can't answer the confirmation question (input is redirected or non-interactive)." -ForegroundColor Yellow
+    Write-Host "Nothing was changed. Run it in a terminal, or add -Yes if publishing without a question is intended."
+    exit 1
+}
+
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 . "$PSScriptRoot\_conda.ps1"
 $py  = Require-EnvPython
@@ -74,8 +106,13 @@ try {
     Invoke-Checked { git commit -m "Release $tag" } "git commit"
     Invoke-Checked { git tag -a $tag -m "Release $tag" } "git tag"
 
-    # --- 6. publish (asks first) -----------------------------------------
-    $answer = Read-Host "Push $tag and publish the GitHub release now? [y/N]"
+    # --- 6. publish (asks first, unless -Yes) -----------------------------
+    if ($Yes) {
+        Write-Host "-Yes given: publishing $tag without asking." -ForegroundColor Cyan
+        $answer = "y"
+    } else {
+        $answer = Read-Host "Push $tag and publish the GitHub release now? [y/N]"
+    }
     if ($answer -notmatch '^(y|yes)$') {
         Write-Host "Not published. The commit and tag exist locally; run this to publish later:"
         Write-Host "  git push origin HEAD --follow-tags"
