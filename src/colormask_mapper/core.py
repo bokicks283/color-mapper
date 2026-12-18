@@ -14,7 +14,10 @@ The pipeline
    remember which pixel uses which color (the *inverse index*), and from then
    on do all the expensive math on the small list of colors instead of on
    millions of pixels.
-3. **Group** the colors into at most 8 groups with weighted k-means in Lab.
+3. **Group** the colors into at most 8 groups with *detail-aware merging*:
+   colors that sit next to each other a lot in the image (grain, borders)
+   are kept apart, colors that rarely touch are merged first. See
+   :func:`touch_aware_merge`.
 4. **Assign** each group to one of the 8 RGBCMYWK slots.
 5. Let the user **edit** groups (merge, split, move colors, change slots).
 6. **Render** the mask: look up each pixel's color -> group -> slot corner.
@@ -27,6 +30,8 @@ Key data (all numpy arrays)
 ``counts``   (N,)   int     how many *counted* pixels use each color
 ``labels``   (N,)   int     which group each color belongs to (0..G-1)
 ``group_slot``      list    slot key ("R", "G", ...) of each group
+touch pairs         3 x (P,) which pairs of colors are pixel neighbors, and
+                    how often (see ``_touch_pairs``)
 """
 
 from __future__ import annotations
@@ -43,6 +48,11 @@ from . import __version__, palette
 
 MAX_GROUPS = len(palette.SLOT_KEYS)  # 8: one group per slot, never more.
 PROJECT_SUFFIX = ".cmproj.json"
+# Detail-aware merging compares every pair of clusters, so images with more
+# distinct colors than this are first pre-reduced to this many clusters with
+# k-means. 256 keeps each merge step tiny (256 x 256 numbers) while being far
+# more colors than any 8-slot result needs.
+PRE_REDUCE_COLORS = 256
 
 
 # ---------------------------------------------------------------------------
@@ -65,17 +75,25 @@ class Settings:
             and the output mask is fully opaque (alpha 255 everywhere).
         seed: Random seed for k-means, so the same image always gives the
             same suggestion.
+        detail_balance: How auto-grouping trades detail for color accuracy
+            (the ``λ`` of :func:`touch_aware_merge`). Lower keeps more
+            neighbor contrast (grain, borders); higher keeps each group's
+            color closer to its members. 1.0 is a good default; 0 ignores
+            accuracy completely.
     """
     k: int = 8
     alpha_threshold: int = 8
     ignore_alpha: bool = False
     seed: int = 0
+    detail_balance: float = 1.0
 
     def validate(self) -> None:
         if not 1 <= self.k <= MAX_GROUPS:
             raise ValueError(f"k must be between 1 and {MAX_GROUPS}, got {self.k}")
         if not 0 <= self.alpha_threshold <= 255:
             raise ValueError(f"alpha_threshold must be 0-255, got {self.alpha_threshold}")
+        if not self.detail_balance >= 0:     # `not >=` also rejects NaN
+            raise ValueError(f"detail_balance must be 0 or more, got {self.detail_balance}")
 
 
 # ---------------------------------------------------------------------------
@@ -111,16 +129,28 @@ def _sq_dists(points: np.ndarray, centers: np.ndarray) -> np.ndarray:
     return np.einsum("nkd,nkd->nk", diff, diff)  # sum of squares over d, fast
 
 
-def _nearest(points: np.ndarray, centers: np.ndarray, chunk: int = 200_000) -> np.ndarray:
+def _nearest(points: np.ndarray, centers: np.ndarray, chunk: int = 2_000_000) -> np.ndarray:
     """Index of the nearest center for each point.
 
-    Processed in chunks so that (N x K x 3) temporary arrays never get huge
-    when N is millions (e.g. noisy photos) and K is large.
+    Speed trick: expand the squared distance as
+    ``|p - c|² = |p|² - 2·p·c + |c|²``. ``|p|²`` is the same for every
+    center, so it can't change which center is nearest and we drop it. What's
+    left, ``|c|² - 2·p·c``, is one matrix multiply (``points @ centers.T``),
+    which numpy hands to BLAS, a highly optimized math library. That's many
+    times faster than building the (N x K x 3) difference array that
+    :func:`_sq_dists` uses, and it matters when k-means has to sort
+    20,000 colors into 256 clusters.
+
+    Processed in chunks of about ``chunk`` distances so the (N x K)
+    temporary never gets huge when N is millions (e.g. noisy photos).
     """
     out = np.empty(len(points), dtype=np.int64)
+    centers = np.asarray(centers, dtype=np.float64)
+    c2 = (centers ** 2).sum(axis=1)
     step = max(1, chunk // max(1, len(centers)))
     for start in range(0, len(points), step):
-        out[start:start + step] = _sq_dists(points[start:start + step], centers).argmin(axis=1)
+        p = np.asarray(points[start:start + step], dtype=np.float64)
+        out[start:start + step] = (c2[None, :] - 2.0 * (p @ centers.T)).argmin(axis=1)
     return out
 
 
@@ -206,6 +236,112 @@ def _relabel_by_weight(labels: np.ndarray, weights: np.ndarray) -> np.ndarray:
     remap = np.empty(labels.max() + 1, dtype=np.int64)
     remap[order] = np.arange(len(order))
     return remap[labels]
+
+
+# ---------------------------------------------------------------------------
+# Detail-aware merging
+# ---------------------------------------------------------------------------
+
+def touch_aware_merge(lab: np.ndarray, weights: np.ndarray, touch: np.ndarray,
+                      k: int, detail_balance: float = 1.0) -> np.ndarray:
+    """Group colors into ``k`` piles while keeping visible detail.
+
+    The problem with plain k-means: it only asks "how *similar* are these
+    colors?". Wood grain is made of colors that are very similar but sit
+    right next to each other, so k-means merges them and the grain vanishes.
+    Two colors that are quite different but never touch (say, the same
+    plank tone in two far-apart planks) could share a slot without anyone
+    noticing, yet k-means keeps them apart.
+
+    This function also asks "how often do these colors *touch*?" It's a
+    bottom-up ("agglomerative") clustering:
+
+    1. Start with every color as its own pile.
+    2. For every pair of piles, compute the cost of merging them::
+
+           cost = distance * (touch + detail_balance * accuracy_weight)
+
+       - ``distance`` is how different the two piles look (Lab ΔE).
+       - ``touch`` is how many neighboring pixel pairs straddle the two
+         piles. After a merge those neighbors become the same color, so
+         ``touch * distance`` is the *contrast we'd erase*.
+       - ``accuracy_weight = 2*wa*wb / (wa+wb)`` measures how far the
+         merged average drifts from the real pixels. With wa, wb the pixel
+         counts, ``accuracy_weight * distance`` is exactly the total color
+         error (in ΔE per pixel) the merge adds. Big piles are expensive
+         to pull off-color.
+    3. Merge the cheapest pair, update that one row of costs, repeat until
+       only ``k`` piles are left.
+
+    Both terms count pixels times ΔE, so they're in the same units and
+    ``detail_balance`` = 1 weighs them equally.
+
+    Args:
+        lab: (M, 3) Lab color of each starting pile.
+        weights: (M,) pixel count of each pile.
+        touch: (M, M) symmetric matrix: ``touch[a, b]`` = number of
+            neighboring pixel pairs where one pixel is in pile a and the
+            other in pile b. The diagonal is ignored.
+        k: Number of piles to end with (fewer if M < k).
+        detail_balance: The ``λ`` above. 0 = only protect detail; large =
+            behaves like plain color clustering.
+
+    Returns:
+        (M,) labels 0..k'-1, numbered by descending pixel count (like
+        :func:`weighted_kmeans`).
+    """
+    m = len(lab)
+    if m == 0:
+        return np.zeros(0, dtype=np.int64)
+    w = np.asarray(weights, dtype=np.float64).copy()
+    if w.sum() <= 0:                     # e.g. fully transparent image
+        w = np.ones(m)
+    start_w = w.copy()
+    means = np.asarray(lab, dtype=np.float64).copy()
+    T = np.asarray(touch, dtype=np.float64).copy()
+    np.fill_diagonal(T, 0)
+    lam = float(detail_balance)
+    alive = np.ones(m, dtype=bool)
+    owner = np.arange(m)                 # owner[i] = pile that start pile i is in now
+
+    def merge_cost(a: np.ndarray | int, b: np.ndarray | int) -> np.ndarray:
+        """Cost of merging pile(s) a with pile(s) b, via broadcasting."""
+        dist = np.sqrt(((means[a] - means[b]) ** 2).sum(axis=-1))
+        accuracy = 2 * w[a] * w[b] / np.maximum(w[a] + w[b], 1e-12)
+        return dist * (T[a, b] + lam * accuracy)
+
+    # The full (M, M) cost table, built once. Index arrays shaped (M, 1) and
+    # (1, M) broadcast to every pair, like _sq_dists does.
+    rows = np.arange(m)
+    cost = merge_cost(rows[:, None], rows[None, :])
+    np.fill_diagonal(cost, np.inf)       # a pile can't merge with itself
+
+    for _ in range(m - max(1, k)):
+        # argmin of the flattened table, turned back into (row, column).
+        a, b = divmod(int(np.argmin(cost)), m)
+        a, b = min(a, b), max(a, b)      # keep the lower index as the survivor
+        total = w[a] + w[b]
+        if total > 0:
+            means[a] = (w[a] * means[a] + w[b] * means[b]) / total
+        else:                            # two zero-weight piles: plain average
+            means[a] = (means[a] + means[b]) / 2
+        w[a] = total
+        # Neighbors of b are now neighbors of a.
+        T[a, :] += T[b, :]
+        T[:, a] += T[:, b]
+        T[a, a] = 0
+        alive[b] = False
+        owner[owner == b] = a
+        # Only row/column a changed; b is gone (infinite cost = never picked).
+        cost[b, :] = np.inf
+        cost[:, b] = np.inf
+        new = merge_cost(a, rows)
+        new[~alive] = np.inf
+        new[a] = np.inf
+        cost[a, :] = new
+        cost[:, a] = new
+
+    return _relabel_by_weight(owner, start_w)
 
 
 # ---------------------------------------------------------------------------
@@ -322,6 +458,45 @@ class ColorMaskProject:
         # bincount over the inverse index of counted pixels = pixels per color.
         self.counts = np.bincount(self.inverse[counted], minlength=len(self.colors))
         self.total_counted = int(counted.sum())
+        # Which pixels count changed, so the neighbor statistics must be
+        # rebuilt. They're computed lazily (on first use) by _touch_pairs.
+        self._touch: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+        # Same for the cached big-image pre-reduce: (seed, labels).
+        self._pre_reduce: tuple[int, np.ndarray] | None = None
+
+    def _touch_pairs(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Which colors are pixel neighbors, and how often.
+
+        Every pixel is compared with its right and its lower neighbor (that
+        covers each neighboring pair exactly once). Pairs where both pixels
+        have the *same* color carry no detail and are skipped, as are pairs
+        involving a pixel that doesn't count (transparent).
+
+        To count pairs fast, each pair of color indices (a, b) with a < b is
+        packed into one integer ``a * N + b`` (the same trick as
+        :func:`_pack_rgb`), and ``np.unique(..., return_counts=True)`` counts
+        each distinct pair in one sort.
+
+        Returns:
+            ``(a, b, count)``: three equal-length arrays. Color ``a[i]`` and
+            color ``b[i]`` touch ``count[i]`` times.
+        """
+        if self._touch is None:
+            n = len(self.colors)
+            idx = self.inverse.reshape(self.height, self.width)
+            ok = self.counted_mask.reshape(self.height, self.width)
+            keys = []
+            # (left, right) pixel pairs, then (top, bottom) pixel pairs.
+            for first, second, ok1, ok2 in (
+                    (idx[:, :-1], idx[:, 1:], ok[:, :-1], ok[:, 1:]),
+                    (idx[:-1, :], idx[1:, :], ok[:-1, :], ok[1:, :])):
+                sel = ok1 & ok2 & (first != second)
+                lo = np.minimum(first[sel], second[sel]).astype(np.int64)
+                hi = np.maximum(first[sel], second[sel]).astype(np.int64)
+                keys.append(lo * n + hi)
+            pairs, count = np.unique(np.concatenate(keys), return_counts=True)
+            self._touch = (pairs // n, pairs % n, count)
+        return self._touch
 
     def set_alpha_options(self, alpha_threshold: int | None = None,
                           ignore_alpha: bool | None = None) -> None:
@@ -339,28 +514,133 @@ class ColorMaskProject:
     def num_groups(self) -> int:
         return len(self.group_slot)
 
-    def auto_group(self, k: int | None = None) -> None:
-        """Suggest groups with k-means and assign slots automatically.
+    def auto_group(self, k: int | None = None, detail_balance: float | None = None) -> None:
+        """Suggest groups (detail-aware) and assign slots automatically.
 
-        Only colors used by counted pixels steer the clustering. Colors that
+        Only colors used by counted pixels steer the grouping. Colors that
         appear only in transparent pixels are then attached to their nearest
         group, so they still get a sensible slot (useful for mip-map edges).
+
+        Args:
+            k: Number of groups; ``None`` keeps ``settings.k``.
+            detail_balance: Detail vs. accuracy trade-off; ``None`` keeps
+                ``settings.detail_balance``.
         """
         if k is not None:
             self.settings.k = int(k)
+        if detail_balance is not None:
+            self.settings.detail_balance = float(detail_balance)
         self.settings.validate()
 
         active = self.counts > 0
         if not active.any():                 # fully transparent image
             active = np.ones(len(self.colors), dtype=bool)
         idx = np.flatnonzero(active)
-        sub = weighted_kmeans(self.colors_lab[idx], self.counts[idx],
-                              self.settings.k, seed=self.settings.seed)
+        sub = self._detail_aware_labels(idx)
         g = int(sub.max()) + 1
         centers = np.array([self._weighted_lab_mean(idx[sub == i]) for i in range(g)])
         self.labels = _nearest(self.colors_lab, centers)
-        self.labels[idx] = sub              # keep exact k-means result for active colors
+        self.labels[idx] = sub              # keep the exact grouping for active colors
         self.group_slot = assign_slots(np.array([self._rep_lab(i) for i in range(g)]))
+
+    def _detail_aware_labels(self, idx: np.ndarray) -> np.ndarray:
+        """Group the colors ``idx`` (indices into ``self.colors``) with
+        :func:`touch_aware_merge`; return one label per entry of ``idx``.
+
+        Big images can have tens of thousands of distinct colors, and
+        comparing every pair would need billions of numbers. So when there
+        are more than ``PRE_REDUCE_COLORS`` colors we first squeeze them into
+        that many small clusters with k-means. Those clusters are so fine
+        (256 of them) that they don't erase visible detail themselves; the
+        touch-aware merge then decides how to get from 256 down to k.
+        """
+        lab = self.colors_lab[idx]
+        w = self.counts[idx].astype(np.float64)
+        if w.sum() <= 0:                     # fully transparent: count colors equally
+            w = np.ones(len(idx))
+        if len(idx) > PRE_REDUCE_COLORS:
+            # The pre-reduce only depends on the colors, their counts and the
+            # seed, not on k or detail_balance. Caching it makes re-grouping
+            # (e.g. dragging the GUI's Detail slider) almost instant.
+            if self._pre_reduce is None or self._pre_reduce[0] != self.settings.seed:
+                self._pre_reduce = (self.settings.seed,
+                                    weighted_kmeans(lab, w, PRE_REDUCE_COLORS, seed=self.settings.seed))
+            pre = self._pre_reduce[1]
+        else:
+            pre = np.arange(len(idx))        # every color is its own cluster
+        m = int(pre.max()) + 1
+
+        # Each cluster's pixel count and weighted mean Lab color.
+        cl_w = np.bincount(pre, weights=w, minlength=m)
+        cl_lab = np.stack([np.bincount(pre, weights=w * lab[:, d], minlength=m)
+                           for d in range(3)], axis=1) / np.maximum(cl_w, 1e-12)[:, None]
+
+        # Turn color-level touch pairs into a cluster-level touch matrix.
+        # `pos` maps a color index to its row in `idx` (-1 = not active).
+        pos = np.full(len(self.colors), -1, dtype=np.int64)
+        pos[idx] = np.arange(len(idx))
+        a, b, count = self._touch_pairs()
+        keep = (pos[a] >= 0) & (pos[b] >= 0)
+        touch = np.zeros((m, m))
+        # np.add.at adds correctly even when the same (row, col) appears many
+        # times; touch[rows, cols] += count would keep only one of them.
+        np.add.at(touch, (pre[pos[a[keep]]], pre[pos[b[keep]]]), count[keep])
+        touch = touch + touch.T              # make it symmetric
+
+        merged = touch_aware_merge(cl_lab, cl_w, touch, self.settings.k,
+                                   self.settings.detail_balance)
+        return merged[pre]
+
+    def fidelity_report(self) -> dict[str, float]:
+        """How faithful the reconstruction is to the original, as numbers.
+
+        - ``mean_delta_e`` / ``p95_delta_e``: per-pixel color error (Lab ΔE)
+          between the original and the reconstruction, averaged / the value
+          95% of pixels stay under. Below ~1 is invisible side by side.
+        - ``edges_kept``: of all neighboring pixel pairs that differ in the
+          original, the fraction that still differ in the reconstruction.
+          This is "how much of the detail survived" (0..1).
+        - ``contrast_kept``: the total color difference across those
+          neighbors after vs. before (≈1 = same overall contrast; it can go
+          a bit above 1 if group colors end up further apart).
+
+        Raises:
+            ValueError: if no groups exist yet (call :meth:`auto_group`).
+        """
+        if not self.group_slot:
+            raise ValueError("No groups yet.")
+        rep_lab = palette.srgb_to_lab(np.array(
+            [self.representative_rgb(g) for g in range(self.num_groups)], dtype=np.uint8))
+        w = self.counts.astype(np.float64)
+        err = np.sqrt(((self.colors_lab - rep_lab[self.labels]) ** 2).sum(axis=1))
+        if w.sum() > 0:
+            mean_err = float((err * w).sum() / w.sum())
+            # Weighted 95th percentile: sort errors, walk the cumulative weight.
+            order = np.argsort(err)
+            cum = np.cumsum(w[order])
+            i95 = min(int(np.searchsorted(cum, 0.95 * cum[-1])), len(order) - 1)
+            p95 = float(err[order][i95])
+        else:
+            mean_err = p95 = 0.0
+
+        a, b, count = self._touch_pairs()
+        if count.sum() == 0:                 # flat image: nothing to lose
+            edges_kept = contrast_kept = 1.0
+        else:
+            la, lb = self.labels[a], self.labels[b]
+            edges_kept = float(count[la != lb].sum() / count.sum())
+            before = np.sqrt(((self.colors_lab[a] - self.colors_lab[b]) ** 2).sum(axis=1))
+            after = np.sqrt(((rep_lab[la] - rep_lab[lb]) ** 2).sum(axis=1))
+            contrast_kept = float((count * after).sum() / (count * before).sum())
+        return {"mean_delta_e": round(mean_err, 3), "p95_delta_e": round(p95, 3),
+                "edges_kept": round(edges_kept, 4), "contrast_kept": round(contrast_kept, 4)}
+
+    def fidelity_text(self) -> str:
+        """:meth:`fidelity_report` as one short line (ASCII only, so it prints
+        on any Windows console)."""
+        f = self.fidelity_report()
+        return (f"detail kept {f['edges_kept']:.1%}, contrast {f['contrast_kept']:.1%}, "
+                f"color error dE {f['mean_delta_e']:.2f} (95% under {f['p95_delta_e']:.2f})")
 
     def _weighted_lab_mean(self, members: np.ndarray) -> np.ndarray:
         w = self.counts[members].astype(np.float64)
@@ -586,6 +866,7 @@ class ColorMaskProject:
             "source": self.source_path.name if self.source_path else None,
             "size": [self.width, self.height],
             "settings": asdict(self.settings),
+            "fidelity": self.fidelity_report() if self.group_slot else None,
             "slots": slots,
         }
 
@@ -595,8 +876,10 @@ class ColorMaskProject:
         lines = [
             f"ColorMask Mapper {rep['version']}  -  source: {rep['source']}  ({rep['size'][0]}x{rep['size'][1]})",
             "Paste each hex into the matching material-instance parameter (color picker > Hex sRGB).",
-            "",
         ]
+        if rep["fidelity"]:
+            lines.append(f"Fidelity: {self.fidelity_text()}")
+        lines.append("")
         for s in rep["slots"]:
             if not s["used"]:
                 lines.append(f"{s['parameter']:<13} (unused)")

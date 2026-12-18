@@ -79,6 +79,7 @@ class App:
 
         # Tk variables bound to the toolbar widgets.
         self.k_var = tk.IntVar(value=8)
+        self.detail_var = tk.DoubleVar(value=1.0)   # Settings.detail_balance
         self.alpha_var = tk.IntVar(value=8)
         self.ignore_alpha_var = tk.BooleanVar(value=False)
         self.zoom_var = tk.StringVar(value="Fit")
@@ -148,7 +149,20 @@ class App:
         ttk.Label(tb, text="Groups:").pack(side="left")
         ttk.Spinbox(tb, from_=1, to=MAX_GROUPS, width=3, textvariable=self.k_var,
                     state="readonly").pack(side="left", padx=2)
-        ttk.Button(tb, text="Auto group", command=self.auto_group).pack(side="left", padx=(2, 16))
+        ttk.Button(tb, text="Auto group", command=self.auto_group).pack(side="left", padx=(2, 10))
+
+        # Detail <-> Accuracy slider (Settings.detail_balance). The classic
+        # tk.Scale is used instead of ttk.Scale because it supports
+        # `resolution` (snap to 0.25 steps) and shows its value.
+        ttk.Label(tb, text="Detail").pack(side="left")
+        detail = tk.Scale(tb, from_=0.0, to=4.0, resolution=0.25, orient="horizontal",
+                          length=110, showvalue=True, variable=self.detail_var,
+                          highlightthickness=0)
+        detail.pack(side="left", padx=2)
+        # Re-group when the user lets go of the slider, not on every pixel
+        # of movement (grouping a big texture takes a moment).
+        detail.bind("<ButtonRelease-1>", lambda e: self.auto_group())
+        ttk.Label(tb, text="Accuracy").pack(side="left", padx=(0, 16))
 
         ttk.Label(tb, text="Alpha threshold:").pack(side="left")
         self.alpha_spin = ttk.Spinbox(tb, from_=0, to=255, width=4, textvariable=self.alpha_var,
@@ -256,7 +270,8 @@ class App:
         if not path:
             return                              # user cancelled the dialog
         settings = Settings(k=self.k_var.get(), alpha_threshold=self._alpha_value(),
-                            ignore_alpha=self.ignore_alpha_var.get())
+                            ignore_alpha=self.ignore_alpha_var.get(),
+                            detail_balance=self.detail_var.get())
         try:
             self.root.config(cursor="watch")    # busy cursor while we analyse
             self.root.update_idletasks()
@@ -312,7 +327,7 @@ class App:
     def auto_group(self) -> None:
         if self.project:
             self.selected = None
-            self._edit(self.project.auto_group, self.k_var.get())
+            self._edit(self.project.auto_group, self.k_var.get(), self.detail_var.get())
 
     def _alpha_value(self) -> int:
         try:
@@ -332,6 +347,7 @@ class App:
     def _sync_settings_from_project(self) -> None:
         s = self.proj.settings
         self.k_var.set(s.k)
+        self.detail_var.set(s.detail_balance)
         self.alpha_var.set(s.alpha_threshold)
         self.ignore_alpha_var.set(s.ignore_alpha)
         self.alpha_spin.config(state="disabled" if s.ignore_alpha else "normal")
@@ -353,8 +369,10 @@ class App:
         p = self.project
         if p:
             name = p.source_path.name if p.source_path else "image"
+            # The fidelity numbers update after every edit, so you can see
+            # whether a merge/split/move cost detail or accuracy.
             self.status_var.set(f"{name}: {p.width}x{p.height}, {len(p.colors):,} unique colors, "
-                                f"{p.num_groups}/8 slots used. Ctrl+Z undoes edits.")
+                                f"{p.num_groups}/8 slots used.  {p.fidelity_text()}.  Ctrl+Z undoes edits.")
 
     def refresh_previews(self) -> None:
         if not self.project:
@@ -564,7 +582,10 @@ class App:
 
     def show_help(self) -> None:
         messagebox.showinfo(APP_NAME, (
-            "1. Open a texture. Colors are auto-grouped into up to 8 slots.\n"
+            "1. Open a texture. Colors are auto-grouped into up to 8 slots,\n"
+            "   keeping neighboring colors (grain, borders) apart so detail survives.\n"
+            "   The Detail/Accuracy slider sets that trade-off; the status bar shows\n"
+            "   how much detail is kept and the color error (dE < 1 is invisible).\n"
             "2. Fix groups:\n"
             "   - Slot dropdown: pick which mask color a group uses (swaps if taken).\n"
             "   - Merge into: combine two groups.  Split: break a group in two.\n"

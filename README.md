@@ -23,6 +23,9 @@ Built for Unreal Engine "color map" materials that blend 8 colors from a mask's 
 ### Using the editor
 
 1. **Open image.** Colors are auto-grouped into up to 8 groups (the *Groups* spinner sets how many), and each group gets one mask color (slot).
+   - Grouping is **detail-aware**: colors that sit next to each other in the image (wood grain, plank borders, scratches) are kept in separate groups even when they look similar, so the detail survives.
+   - The **Detail ↔ Accuracy** slider sets the trade-off. Move it left to keep more detail, or right to keep each group's color closer to its original colors. Groups are recomputed when you let go of the slider.
+   - The status bar shows how faithful the result is: **detail kept** (share of neighboring-pixel differences that survive), **contrast**, and **color error** (ΔE; below ~1 is invisible).
 2. **Adjust:**
    - **Slot dropdown**: choose which mask color a group uses. If another group has it, the two swap.
    - **Merge into**: combine two groups. **Split**: break a group in two.
@@ -48,6 +51,7 @@ ColorMaskMapper.exe texture.png -o out -k 6           # 6 groups, into ./out
 ColorMaskMapper.exe textures\ --mapping crate.cmproj.json   # batch a folder with a saved mapping
 ColorMaskMapper.exe sign.png --alpha-threshold 128    # treat alpha < 128 as transparent
 ColorMaskMapper.exe sign.png --ignore-alpha           # opaque output, alpha ignored
+ColorMaskMapper.exe planks.png --detail-balance 0.5   # favor detail (default 1.0; higher = color accuracy)
 ColorMaskMapper.exe --check-update
 ColorMaskMapper.exe --help                            # all options
 ```
@@ -95,7 +99,7 @@ Runtime and dev dependencies are kept separate:
 ```
 src/colormask_mapper/
   palette.py   the 8 slots + sRGB / linear / Lab color math
-  core.py      image analysis, k-means grouping, slot assignment, edits, export
+  core.py      image analysis, detail-aware grouping, slot assignment, edits, fidelity stats, export
   cli.py       command-line interface
   gui.py       tkinter editor
   updater.py   GitHub Releases update check

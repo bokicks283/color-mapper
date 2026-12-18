@@ -17,6 +17,7 @@ Examples::
     colormask-mapper crate.png -o out -k 6 --reconstruction
     colormask-mapper textures/ --mapping crate.cmproj.json   # batch, same mapping
     colormask-mapper sign.png --ignore-alpha
+    colormask-mapper planks.png --detail-balance 0.5        # favour grain/detail
 """
 
 from __future__ import annotations
@@ -60,6 +61,9 @@ def build_parser() -> argparse.ArgumentParser:
     alpha.add_argument("--ignore-alpha", action="store_true",
                        help="treat every pixel as opaque and output a fully opaque mask")
 
+    p.add_argument("--detail-balance", type=float, default=1.0, metavar="L",
+                   help="auto-grouping trade-off, 0 or more: lower keeps more detail "
+                        "(grain, borders), higher keeps group colors more accurate (default 1.0)")
     p.add_argument("--seed", type=int, default=0, help="random seed for grouping (default 0)")
     p.add_argument("--reconstruction", action="store_true",
                    help="also save <name>_reconstruction.png (preview of the final look)")
@@ -123,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
         alpha_threshold=8 if args.alpha_threshold is None else args.alpha_threshold,
         ignore_alpha=args.ignore_alpha,
         seed=args.seed,
+        detail_balance=args.detail_balance,
     )
     try:
         settings.validate()
@@ -157,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
         for g in proj.groups():
             print(f"         {g.slot}  #{'%02X%02X%02X' % g.rep_rgb}  {g.coverage * 100:6.2f}%  "
                   f"({len(g.member_idx)} colors)")
+        print(f"         {proj.fidelity_text()}")
         print(f"         -> {paths['mask']}")
 
     return 1 if failures else 0

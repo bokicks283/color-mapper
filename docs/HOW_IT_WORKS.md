@@ -78,7 +78,51 @@ Two array lookups replace a per-pixel loop. See `_render`.
 
 ---
 
-## 4. Grouping: weighted k-means (`weighted_kmeans`)
+## 4. Grouping: detail-aware merging (`touch_aware_merge`)
+
+### 4a. Why "similar colors together" isn't enough
+Version 0.1 grouped colors with k-means (section 4b), which only asks **how similar two colors are**. Take a wood-plank texture: 76 browns, all on a line from dark (Lab L 30) to light (L 45). k-means cut that line into 8 bands. The light planks' 14 grain shades fell into one band, became one flat color, and the grain disappeared. Two other slots went on tiny hue differences that nobody can see.
+
+The lesson: **detail is a property of neighboring pixels.** Grain, borders and scratches are colors that are similar but sit right next to each other. Two colors that never touch (the same tone in two far-apart planks, say) can share a slot without anyone noticing.
+
+### 4b. Touch counts (`_touch_pairs`)
+For every pixel we look at its right and lower neighbor; that visits each neighboring pair once. If the two colors differ, we record the pair `(a, b)`. Counting all pairs is the same packing trick as `_pack_rgb`: encode `(a, b)` as one integer `a*N + b`, then `np.unique(..., return_counts=True)`. The result is three arrays `a, b, count`, meaning "color a touches color b `count` times". Transparent pixels are skipped.
+
+### 4c. The merge loop
+It's bottom-up ("agglomerative") clustering:
+
+1. Every color starts as its own pile.
+2. The cost of merging piles A and B is
+
+   ```
+   cost = distance × (touch + λ × accuracy_weight)
+   ```
+
+   - `distance` = how different they look (Lab ΔE between the pile averages).
+   - `touch × distance` = the **contrast we'd erase**: every A|B neighbor pair becomes same|same.
+   - `accuracy_weight = 2·wA·wB / (wA + wB)` (w = pixel counts). Times `distance`, it's exactly how much total color error the merge adds, because both piles get pulled to their shared average.
+   - `λ` is `detail_balance`. Both terms count "pixels × ΔE", so λ = 1 weighs them equally. Lower favors detail; higher favors accurate colors and behaves like plain color clustering.
+3. Merge the cheapest pair, recompute only the merged pile's row of costs, and repeat until k piles are left.
+
+The cost table is built in one go with broadcasting (`means[rows[:, None]] - means[rows[None, :]]`). After each merge only one row and column change, so a merge step is one `argmin` over the table plus one row update.
+
+**Big images.** A photo can have 20,000+ colors, and 20,000² pairs is far too many. `_detail_aware_labels` first squeezes the colors into 256 tiny clusters with k-means (`PRE_REDUCE_COLORS`), adds their touch counts together into a 256×256 matrix, and runs the merge from there. 256 clusters are far finer than anything visible, so the pre-reduce doesn't erase detail itself.
+
+**Measured on the wood texture:**
+
+| | Color error (mean ΔE) | Detail kept |
+|---|---|---|
+| k-means (0.1) | 0.61 | 57% |
+| detail-aware | 0.50 | 85% |
+
+### 4d. Measuring it (`fidelity_report`)
+The CLI, the GUI status bar and `_colors.json` all report:
+- **color error**: per-pixel ΔE between original and reconstruction (mean, and the value 95% of pixels stay under). Below ~1 is invisible.
+- **detail kept**: of the neighbor pairs that differ in the original, the share that still differ.
+- **contrast kept**: total neighbor ΔE after ÷ before.
+
+### 4e. Weighted k-means (`weighted_kmeans`)
+Still used for the big-image pre-reduce and for **split**.
 
 **k-means** splits points into k clusters:
 

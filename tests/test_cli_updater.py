@@ -23,9 +23,24 @@ def test_cli_single_file(texture, tmp_path, capsys):
     for name in ("crate_mask.png", "crate_colors.json", "crate_colors.txt",
                  "crate_reconstruction.png", "crate.cmproj.json"):
         assert (out / name).exists(), name
-    assert "[OK]" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "[OK]" in printed
+    assert "detail kept" in printed                 # the fidelity line
     rep = json.loads((out / "crate_colors.json").read_text())
     assert sum(s["used"] for s in rep["slots"]) == 5
+    assert set(rep["fidelity"]) == {"mean_delta_e", "p95_delta_e", "edges_kept", "contrast_kept"}
+
+
+def test_cli_detail_balance_is_saved(texture, tmp_path):
+    out = tmp_path / "out"
+    assert cli.main([str(texture), "-o", str(out), "--detail-balance", "2.5"]) == 0
+    proj = json.loads((out / "crate.cmproj.json").read_text())
+    assert proj["settings"]["detail_balance"] == 2.5
+
+
+def test_cli_rejects_negative_detail_balance(texture):
+    with pytest.raises(SystemExit):
+        cli.main([str(texture), "--detail-balance", "-1"])
 
 
 def test_cli_batch_folder_skips_outputs(texture, tmp_path):
