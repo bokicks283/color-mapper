@@ -38,8 +38,8 @@ Built for Unreal Engine "color map" materials that blend 8 colors from a mask's 
    | File | What it is |
    |---|---|
    | `name_mask.png` | the 8-color mask to import |
-   | `name_colors.txt` | hex code per material parameter, ready to paste |
-   | `name_colors.json` | the same plus linear values, coverage, and *every* original color per slot |
+   | `name_colors.txt` | hex code per material parameter, ready to paste, plus a fidelity line (detail kept, color error) |
+   | `name_colors.json` | the same plus linear values, coverage, *every* original color per slot, and the fidelity numbers |
    | `name_reconstruction.png` | preview of the final look |
    | `name.cmproj.json` | your grouping edits: reload them later, or reuse them in batch with `--mapping` |
 

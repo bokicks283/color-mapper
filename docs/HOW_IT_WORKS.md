@@ -108,6 +108,8 @@ The cost table is built in one go with broadcasting (`means[rows[:, None]] - mea
 
 **Big images.** A photo can have 20,000+ colors, and 20,000² pairs is far too many. `_detail_aware_labels` first squeezes the colors into 256 tiny clusters with k-means (`PRE_REDUCE_COLORS`), adds their touch counts together into a 256×256 matrix, and runs the merge from there. 256 clusters are far finer than anything visible, so the pre-reduce doesn't erase detail itself.
 
+**Caching.** The pre-reduce depends only on the colors, their pixel counts and the seed, not on `k` or `detail_balance`. So it's computed once and kept in `self._pre_reduce`. The touch pairs are cached the same way in `self._touch`. Both caches are cleared in `_update_counts` when the alpha settings change which pixels count. That's why dragging the GUI's Detail slider re-groups a big image in about 0.04 s after the first 1.5 s.
+
 **Measured on the wood texture:**
 
 | | Color error (mean ΔE) | Detail kept |
@@ -137,7 +139,9 @@ Two refinements:
 
 Labels are renumbered so group 0 is the largest (`_relabel_by_weight`).
 
-`_sq_dists` uses **broadcasting**: `(N,1,3) - (1,K,3)` → `(N,K,3)` computes every point-minus-center difference without a loop. `_nearest` processes it in chunks so memory stays small on huge images.
+`_sq_dists` uses **broadcasting**: `(N,1,3) - (1,K,3)` → `(N,K,3)` computes every point-minus-center difference without a loop. It's used for small jobs like k-means++ seeding.
+
+`_nearest` (assign every point to its nearest center) needs to be faster, because the big-image pre-reduce sorts 20,000+ colors into 256 clusters dozens of times. It expands the squared distance as `|p−c|² = |p|² − 2·p·c + |c|²`. `|p|²` is the same for every center, so it can't change which one is nearest and is dropped. What's left is one **matrix multiply** (`points @ centers.T`), which numpy hands to BLAS, an optimized math library. This cut grouping on a 21k-color image from 3.9 s to 1.5 s. It runs in chunks so memory stays small on huge images.
 
 ---
 
@@ -163,8 +167,9 @@ The GUI's **undo** saves `snapshot()` (a copy of both arrays) before each edit.
 
 ## 7. Export and projects
 
-- `colors_report()` builds one entry per slot: parameter name, sRGB hex, linear floats, coverage, and every original color in the group.
-- `project_dict()` saves the *mapping* as `slot → list of hex colors`.
+- `colors_report()` builds one entry per slot: parameter name, sRGB hex, linear floats, coverage, and every original color in the group. It also includes a `"fidelity"` block (section 4d), which `colors_text()` prints as a `Fidelity:` line at the top of the .txt.
+- `project_dict()` saves the *mapping* as `slot → list of hex colors`, plus the settings (including `detail_balance`).
+  - Projects saved by 0.1.x have no `detail_balance`. `apply_project()` only passes the settings it knows to `Settings(...)`, so missing ones get their defaults (1.0). The saved groups are applied exactly as stored, so old projects give the same mask.
   - `apply_project()` re-applies it, matching exact colors with a binary search (`np.searchsorted` on the packed integers).
   - Colors that aren't in the saved mapping go to the group of the nearest saved color in Lab.
   - That's how one hand-tuned mapping can batch-process texture variants.
@@ -173,8 +178,10 @@ The GUI's **undo** saves `snapshot()` (a copy of both arrays) before each edit.
 
 ## 8. The front-ends
 
-- **`cli.py`**: `argparse` turns the option definitions into parsing, validation and `--help`. `--alpha-threshold` and `--ignore-alpha` are a *mutually exclusive group*. `main(argv)` returns an exit code, and tests call it directly.
+- **`cli.py`**: `argparse` turns the option definitions into parsing, validation and `--help`. `--alpha-threshold` and `--ignore-alpha` are a *mutually exclusive group*. `--detail-balance` sets `Settings.detail_balance`. After each image the CLI prints the fidelity line. `main(argv)` returns an exit code, and tests call it directly.
 - **`gui.py`**: tkinter. The key ideas are documented at the top of the file: the event loop, Tk variables, `root.after` for thread hand-off, and keeping `PhotoImage` references alive. The GUI holds no copy of the data. Every action calls a project method and then `refresh()` redraws from the project.
+  - The **Detail ↔ Accuracy slider** is a classic `tk.Scale`; `ttk.Scale` has no `resolution` option for snapping to 0.25 steps. It's bound to `<ButtonRelease-1>`, so grouping reruns once when you let go, not on every pixel of movement.
+  - `refresh()` writes `fidelity_text()` into the status bar, so every edit shows what it cost in detail and accuracy.
 - **`__main__.py`**: no arguments → GUI, otherwise → CLI. It also hides the console window when the exe was double-clicked, by checking whether we're the only process attached to the console.
 
 ---
@@ -193,6 +200,10 @@ The GUI's **undo** saves `snapshot()` (a copy of both arrays) before each edit.
 
 - Tests use only synthetic images (`conftest.make_stripes`), so the repo never contains real game art.
 - `conftest.py` fixtures are injected by name into the test functions.
+- `test_detail.py` covers detail-aware grouping:
+  - It builds images where the right answer is known: two near-identical greys striped together next to two blues that never touch. Grouping must keep the greys apart and let the blues share a slot.
+  - A small helper (`old_kmeans_grouping`) reproduces the 0.1 algorithm, so tests can show that the new one keeps more detail.
+  - It also checks the touch counts, the >256-color pre-reduce path, the fidelity numbers, and that old projects still load.
 - `updater.check_for_update(fetch=...)` takes the download function as a parameter. Tests pass a fake one, so they never touch the network. This technique is called *dependency injection*.
 
 Run them with `pytest`, or `pytest -v` to list each test.
