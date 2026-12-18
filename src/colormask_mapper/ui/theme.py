@@ -54,6 +54,7 @@ class Palette:
     checker_b: str
     accent: str          # selection outline in the viewport, focus rings
     shadow: str          # drop-shadow color, #AARRGGBB
+    tab_on: str = "#f5f5f5"   # a switched-on tab: must stand out from the window
 
 
 LIGHT = Palette(
@@ -69,7 +70,7 @@ DARK = Palette(
     window="#2b2b2b", card="#161616", inset="#242424", mid="#4a4a4a",
     light="#d9d9d9", text_on_dark="#d9d9d9", text_on_light="#161616",
     text_muted="#8a8a8a", viewport="#1e1e1e", checker_a="#2c2c2c",
-    checker_b="#242424", accent="#3ad0e0", shadow="#80000000",
+    checker_b="#242424", accent="#3ad0e0", shadow="#80000000", tab_on="#d9d9d9",
 )
 
 THEMES = {"light": LIGHT, "dark": DARK}
@@ -205,6 +206,14 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     }}
     QFrame[pill="group"] QToolButton:hover {{ background: {p.card}; color: {p.text_on_dark}; }}
     QFrame[pill="group"] QToolButton:disabled {{ color: {p.mid}; }}
+    /* a number box inside a light pill: flat, no arrows (type or scroll) */
+    QFrame[pill="group"] QSpinBox {{
+        background: transparent; color: {p.text_on_light}; border: none;
+        padding: 0; min-height: {m.px(20)}px; min-width: {m.px(34)}px;
+    }}
+    QFrame[pill="group"] QSpinBox::up-button, QFrame[pill="group"] QSpinBox::down-button {{
+        width: 0; border: none;
+    }}
 
     /* ---- slider: grey track, round light handle ---- */
     QSlider::groove:horizontal {{
@@ -223,7 +232,7 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
         min-height: {m.tab_h}px; max-height: {m.tab_h}px;
         padding: 0 {m.px(16)}px; font-size: {m.pt(19)}px;
     }}
-    QPushButton[tab="true"]:checked {{ background: {p.light}; color: {p.text_on_light}; }}
+    QPushButton[tab="true"]:checked {{ background: {p.tab_on}; color: {p.text_on_light}; }}
     QPushButton[tab="true"]:hover:!checked {{ background: {p.inset}; }}
 
     /* ---- cards ---- */
@@ -253,7 +262,7 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     QLabel[role="small"] {{ font-size: {m.pt(11)}px; }}
     QLabel[role="hex"] {{ font-size: {m.pt(20)}px; }}
     QLabel[role="letter"] {{ font-family: "{FONT_LETTER}"; font-size: {m.pt(22)}px; }}
-    QFrame[card="selected"] QLabel {{ color: {p.light}; }}
+    QFrame[card="selected"] QLabel {{ color: {p.text_on_light}; }}
     QLabel[role="status"] {{ color: {p.text_on_light}; font-size: {m.pt(15)}px; }}
     QLabel[role="hint"] {{ color: {p.mid}; font-size: {m.pt(16)}px; }}
     QMainWindow[theme="dark"] QLabel[role="status"] {{ color: {p.text_on_dark}; }}

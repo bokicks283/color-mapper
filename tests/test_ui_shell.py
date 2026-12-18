@@ -91,11 +91,12 @@ def test_preferences_apply_live(window, prefs, app):
     assert app.styleSheet() != before and theme.DARK.window in app.styleSheet()
 
 
-def test_open_image_shows_fidelity(window, tmp_path, prefs):
+def test_open_image_shows_fidelity(window, tmp_path, prefs, qtbot):
     prefs.export_format = "tga"
     path = tmp_path / "crate.png"
     make_stripes(TWELVE).save(path)
-    window.open_image(path)
+    window.open_image(path)                      # runs on a worker thread
+    qtbot.waitUntil(lambda: window.project is not None and not window.jobs.busy, timeout=10_000)
     assert window.project is not None
     assert window.project.settings.image_format == "tga"   # preference default used
     assert "detail kept" in window.status.text()

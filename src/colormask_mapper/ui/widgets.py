@@ -22,11 +22,12 @@ Qt basics used throughout
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QEnterEvent, QFont, QMouseEvent, QPainter, QPaintEvent, QPen
-from PySide6.QtWidgets import (QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
-                               QPushButton, QScrollArea, QSizePolicy, QSlider, QToolButton,
-                               QWidget)
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import (QColor, QEnterEvent, QFont, QIcon, QMouseEvent, QPainter, QPaintEvent,
+                           QPen, QPixmap)
+from PySide6.QtWidgets import (QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout,
+                               QLayoutItem, QPushButton, QScrollArea, QSizePolicy, QSlider,
+                               QToolButton, QWidget)
 
 from .theme import FONT_UI, Metrics
 
@@ -53,6 +54,94 @@ def pill(text: str, checkable: bool = False, tooltip: str = "", kind: str = "dar
     if tooltip:
         b.setToolTip(tooltip)
     return b
+
+
+def chevron_icon(size: int, circle: str, arrow: str) -> QIcon:
+    """The design's little round "v" badge (used on Merge Channel).
+
+    Drawn with QPainter rather than typed as a character, because the
+    bundled fonts have no down-arrow glyph.
+    """
+    ratio = 2                                   # draw at 2x for sharp edges on HiDPI
+    pix = QPixmap(size * ratio, size * ratio)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(circle))
+    s = size * ratio
+    p.drawEllipse(QRectF(0, 0, s, s))
+    pen = QPen(QColor(arrow), s * 0.13)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.drawPolyline([QPointF(s * 0.30, s * 0.42), QPointF(s * 0.50, s * 0.62),
+                    QPointF(s * 0.70, s * 0.42)])
+    p.end()
+    pix.setDevicePixelRatio(ratio)
+    return QIcon(pix)
+
+
+class FlowLayout(QLayout):
+    """Lays widgets out in a row and wraps to the next line when the row is
+    full, like words in a paragraph. (Qt has no built-in one; this is the
+    classic "flow layout" from Qt's examples, trimmed down.)"""
+
+    def __init__(self, parent: QWidget | None = None, spacing: int = 8):
+        super().__init__(parent)
+        self._items: list[QLayoutItem] = []
+        self.setSpacing(spacing)
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item: QLayoutItem) -> None:
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int):
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self) -> Qt.Orientation:
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._arrange(QRect(0, 0, width, 0), move=False)
+
+    def setGeometry(self, rect: QRect) -> None:
+        super().setGeometry(rect)
+        self._arrange(rect, move=True)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        return size
+
+    def _arrange(self, rect: QRect, move: bool) -> int:
+        """Place the items (if ``move``); return the height they need."""
+        x, y, line_h, gap = rect.x(), rect.y(), 0, self.spacing()
+        for item in self._items:
+            widget = item.widget()
+            if widget is not None and widget.isHidden():
+                continue
+            hint = item.sizeHint()
+            if x + hint.width() > rect.right() + 1 and line_h > 0:
+                x, y, line_h = rect.x(), y + line_h + gap, 0      # wrap
+            if move:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x += hint.width() + gap
+            line_h = max(line_h, hint.height())
+        return y + line_h - rect.y()
 
 
 def label(text: str = "", role: str = "") -> QLabel:
