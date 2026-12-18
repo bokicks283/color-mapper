@@ -1,0 +1,125 @@
+"""Tests for the Qt editor's foundation: theme, preferences, window shell, console fix.
+
+Qt tests run "offscreen" (no window appears; see conftest.py) and use the
+``qtbot`` fixture from pytest-qt, which keeps widgets alive for the test and
+can click them or wait for signals.
+"""
+
+import sys
+
+import pytest
+from PySide6.QtCore import QSettings
+
+from colormask_mapper import __main__ as entry
+from colormask_mapper.ui import theme
+from colormask_mapper.ui.app import load_fonts, make_app
+from colormask_mapper.ui.preferences import Prefs
+from conftest import TWELVE, make_stripes
+
+
+@pytest.fixture(autouse=True, scope="module")
+def app():
+    """Create the QApplication our way (fonts loaded) before pytest-qt does."""
+    return make_app()
+
+
+@pytest.fixture
+def prefs(tmp_path):
+    """Preferences in a temporary .ini file, never the real registry."""
+    return Prefs(QSettings(str(tmp_path / "prefs.ini"), QSettings.Format.IniFormat))
+
+
+@pytest.fixture
+def window(qtbot, prefs):
+    from colormask_mapper.ui.main_window import MainWindow
+    w = MainWindow(prefs, check_updates=False)
+    qtbot.addWidget(w)
+    return w
+
+
+def test_bundled_fonts_load():
+    families = load_fonts()
+    assert "Roboto" in families and "Reem Kufi" in families
+
+
+def test_stylesheet_builds_for_both_themes_and_scales():
+    small = theme.build_stylesheet(theme.LIGHT, theme.Metrics(0.8, 0.8))
+    big = theme.build_stylesheet(theme.DARK, theme.Metrics(1.5, 1.2))
+    assert 'QPushButton[pill="dark"]' in small and theme.DARK.window in big
+    assert theme.Metrics(2.0).px(10) == 20
+    assert theme.Metrics(0.1, 0.1).pt(13) == 9          # fonts never get unreadable
+
+
+def test_prefs_defaults_and_bad_values(prefs):
+    assert (prefs.theme, prefs.font_percent, prefs.ui_percent, prefs.export_format) == \
+        ("light", 100, 100, "png")
+    prefs.store.setValue("theme", "purple")
+    prefs.store.setValue("font_percent", "huge")
+    prefs.store.setValue("ui_percent", 9999)
+    prefs.store.setValue("export_format", "jpg")
+    assert (prefs.theme, prefs.font_percent, prefs.ui_percent, prefs.export_format) == \
+        ("light", 100, 200, "png")
+
+
+def test_prefs_round_trip(tmp_path):
+    path = str(tmp_path / "p.ini")
+    a = Prefs(QSettings(path, QSettings.Format.IniFormat))
+    a.theme, a.font_percent, a.export_format = "dark", 130, "tga"
+    a.store.sync()
+    b = Prefs(QSettings(path, QSettings.Format.IniFormat))
+    assert (b.theme, b.font_percent, b.export_format) == ("dark", 130, "tga")
+    assert b.metrics().font_scale == pytest.approx(1.3)
+
+
+def test_window_shell(window):
+    assert [b.text() for b in window.tab_buttons.values()] == \
+        ["Original", "Color Map", "Reconstruction"]
+    assert "Import an image" in window.status.text()
+
+
+def test_last_tab_cannot_be_switched_off(window):
+    tabs = window.tab_buttons
+    for b in tabs.values():
+        b.setChecked(False)
+    assert sum(b.isChecked() for b in tabs.values()) == 1
+
+
+def test_preferences_apply_live(window, prefs, app):
+    before = app.styleSheet()
+    prefs.theme = "dark"
+    window.apply_preferences()
+    assert app.styleSheet() != before and theme.DARK.window in app.styleSheet()
+
+
+def test_open_image_shows_fidelity(window, tmp_path, prefs):
+    prefs.export_format = "tga"
+    path = tmp_path / "crate.png"
+    make_stripes(TWELVE).save(path)
+    window.open_image(path)
+    assert window.project is not None
+    assert window.project.settings.image_format == "tga"   # preference default used
+    assert "detail kept" in window.status.text()
+
+
+def test_update_found_highlights_the_update_pill(window):
+    from colormask_mapper.updater import UpdateInfo
+    window._on_update_result((UpdateInfo("9.9.9", "https://example.invalid", ""), True))
+    assert window.update_pill.property("attention") is True
+
+
+# ---------------------------------------------------------------------------
+# Console fix (__main__.py)
+# ---------------------------------------------------------------------------
+
+def test_attach_does_nothing_when_output_exists(monkeypatch):
+    called = []
+    monkeypatch.setattr(entry, "_ancestor_pids", lambda limit: called.append(limit) or [])
+    entry._attach_parent_console()           # pytest's stdout exists
+    assert called == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process list")
+def test_ancestor_pids_finds_our_parent():
+    import os
+    chain = entry._ancestor_pids(limit=3)
+    assert chain and chain[0] == os.getppid()

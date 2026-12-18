@@ -5,7 +5,13 @@ asks for it simply by naming it as a parameter, e.g. ``def test_x(twelve_color_i
 All test images are generated in code, so the repo never contains real game art.
 """
 
-import numpy as np
+import os
+
+# Qt widget tests draw "offscreen": no windows pop up, and they also run on
+# machines without a screen (CI). Must be set before Qt starts.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import numpy as np  # noqa: E402  (imports after the line above, on purpose)
 import pytest
 from PIL import Image
 

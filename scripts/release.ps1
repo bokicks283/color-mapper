@@ -98,7 +98,9 @@ try {
 
     # --- 4. build ---------------------------------------------------------
     Invoke-Checked { powershell -ExecutionPolicy Bypass -File "$PSScriptRoot\build_exe.ps1" } "Build"
-    $built = & "dist\ColorMaskMapper.exe" --version
+    # Piped through Out-String: PowerShell only waits for a window-type exe
+    # (built with --windowed) and collects its output when it is piped.
+    $built = (& "dist\ColorMaskMapper.exe" --version | Out-String).Trim()
     if ($built -notmatch [regex]::Escape($Version)) { throw "Built exe reports '$built', expected $Version" }
 
     # --- 5. commit + tag --------------------------------------------------

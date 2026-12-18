@@ -24,8 +24,9 @@ dependencies:
   # without `conda activate` (e.g. from the built exe or an IDE).
   - libblas=*=*openblas
   - pillow
-  # tkinter's underlying Tk library ships with conda's python package, so
-  # nothing extra is needed for the GUI.
+  # The GUI uses Qt (PySide6). It comes from pip (via pyproject.toml below),
+  # not conda: the pip wheel bundles its own Qt libraries, which is what
+  # PyInstaller packs most reliably into the exe.
   - pip:
       # Install THIS project in "editable" mode (-e): Python imports the code
       # straight from src/, so edits take effect without reinstalling.

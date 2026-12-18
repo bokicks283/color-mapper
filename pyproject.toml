@@ -35,6 +35,10 @@ classifiers = [
 dependencies = [
     "numpy>=1.24",
     "Pillow>=10.0",
+    # The editor window. "Essentials" is the smallest official Qt for Python
+    # wheel: QtCore, QtGui, QtWidgets and friends, without the big add-ons
+    # (WebEngine, 3D, Charts...). LGPL-licensed, see README.
+    "PySide6-Essentials>=6.7",
 ]
 
 [project.optional-dependencies]
@@ -43,6 +47,7 @@ dependencies = [
 # They are deliberately kept out of `dependencies` so users never get them.
 dev = [
     "pytest>=8",
+    "pytest-qt>=4.4",     # drives Qt widgets in tests (clicks, waits for signals)
     "pyinstaller>=6.6",
     "pyright>=1.1.390",   # static type checker (same engine as VS Code's Pylance)
 ]
@@ -67,6 +72,11 @@ version = { attr = "colormask_mapper.__version__" }
 # "src layout": the package lives in src/, so tests/ and scripts/ can never be
 # accidentally packaged or imported instead of the installed code.
 where = ["src"]
+
+[tool.setuptools.package-data]
+# Non-Python files that must be installed with the package: the editor's
+# bundled fonts and their licenses.
+colormask_mapper = ["ui/fonts/*.ttf", "ui/fonts/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
