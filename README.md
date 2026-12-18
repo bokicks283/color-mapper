@@ -122,6 +122,8 @@ The script:
 4. commits and tags,
 5. then asks before pushing and creating the GitHub release with the exe attached.
 
+The question needs a person to answer it. If the script runs where nobody can answer (from a tool, a CI job, or with piped input), it stops before changing anything. Add `-Yes` to publish without the question when that's intended, for example when someone runs the release for you at your request.
+
 Running copies of the app see the new release on their next start.
 
 ## License
