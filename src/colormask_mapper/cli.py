@@ -18,6 +18,7 @@ Examples::
     colormask-mapper textures/ --mapping crate.cmproj.json   # batch, same mapping
     colormask-mapper sign.png --ignore-alpha
     colormask-mapper planks.png --detail-balance 0.5        # favour grain/detail
+    colormask-mapper crate.png --format tga                 # crate_mask.tga
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ import sys
 from pathlib import Path
 
 from . import APP_NAME, __version__, updater
-from .core import MAX_GROUPS, ColorMaskProject, Settings
+from .core import IMAGE_FORMATS, MAX_GROUPS, ColorMaskProject, Settings
 
 IMAGE_EXTS = {".png", ".tga", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
 # Our own outputs, which must never be re-processed when a folder is batch-run.
@@ -65,8 +66,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="auto-grouping trade-off, 0 or more: lower keeps more detail "
                         "(grain, borders), higher keeps group colors more accurate (default 1.0)")
     p.add_argument("--seed", type=int, default=0, help="random seed for grouping (default 0)")
+    p.add_argument("--format", choices=list(IMAGE_FORMATS), default="png", type=str.lower,
+                   help="file type of the exported mask/reconstruction images; all are "
+                        "lossless (default png)")
+    p.add_argument("--tga-rle", action="store_true",
+                   help="compress TGA output with run-length encoding (still lossless)")
     p.add_argument("--reconstruction", action="store_true",
-                   help="also save <name>_reconstruction.png (preview of the final look)")
+                   help="also save <name>_reconstruction.<ext> (preview of the final look)")
     p.add_argument("--no-project", action="store_true",
                    help="don't write the <name>.cmproj.json project file")
     p.add_argument("--check-update", action="store_true",
@@ -128,6 +134,7 @@ def main(argv: list[str] | None = None) -> int:
         ignore_alpha=args.ignore_alpha,
         seed=args.seed,
         detail_balance=args.detail_balance,
+        image_format=args.format,
     )
     try:
         settings.validate()
@@ -152,7 +159,8 @@ def main(argv: list[str] | None = None) -> int:
                 how = "auto-grouped"
             out_dir = args.out or path.parent
             paths = proj.export(out_dir, save_project=not args.no_project,
-                                save_reconstruction=args.reconstruction)
+                                save_reconstruction=args.reconstruction,
+                                tga_rle=args.tga_rle)
         except Exception as exc:
             failures += 1
             print(f"[FAIL] {path}: {exc}", file=sys.stderr)

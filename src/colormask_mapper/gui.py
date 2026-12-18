@@ -319,7 +319,11 @@ class App:
                                       if self.project.source_path else None)
         if not out:
             return
-        paths = self.project.export(out, save_project=True, save_reconstruction=True)
+        try:
+            paths = self.project.export(out, save_project=True, save_reconstruction=True)
+        except (ValueError, OSError) as exc:     # e.g. BMP can't hold transparency
+            messagebox.showerror(APP_NAME, f"Export failed:\n{exc}")
+            return
         self.status_var.set(f"Exported {len(paths)} files to {out}")
         messagebox.showinfo(APP_NAME, "Exported:\n" + "\n".join(p.name for p in paths.values()) +
                             "\n\nOpen the _colors.txt file for the hex values to paste into the material.")

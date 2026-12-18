@@ -21,17 +21,28 @@ The pipeline
 4. **Assign** each group to one of the 8 RGBCMYWK slots.
 5. Let the user **edit** groups (merge, split, move colors, change slots).
 6. **Render** the mask: look up each pixel's color -> group -> slot corner.
-7. **Export** the mask PNG, plus each slot's original color as hex.
+7. **Export** the mask (PNG, TGA, BMP or TIFF), plus each slot's original
+   color as hex.
+
+Any resolution
+--------------
+An 8192x8192 texture has 67 million pixels. Anything that makes a few
+full-size temporary arrays per pixel quickly needs many gigabytes, so the
+per-pixel steps are written to stay lean: unique colors are found with a
+lookup table instead of a sort, the inverse index is stored as int32, and
+everything that looks at *neighboring* pixels (detail-aware grouping, the
+fidelity numbers) walks the image in bands of rows (:data:`ROW_CHUNK_PIXELS`)
+instead of building one giant array of pixel pairs.
 
 Key data (all numpy arrays)
 ---------------------------
 ``colors``   (N, 3) uint8   every distinct RGB color in the image
-``inverse``  (H*W,) int     for each pixel, the index of its color in ``colors``
+``inverse``  (H*W,) int32   for each pixel, the index of its color in ``colors``
 ``counts``   (N,)   int     how many *counted* pixels use each color
 ``labels``   (N,)   int     which group each color belongs to (0..G-1)
 ``group_slot``      list    slot key ("R", "G", ...) of each group
-touch pairs         3 x (P,) which pairs of colors are pixel neighbors, and
-                    how often (see ``_touch_pairs``)
+neighbor pairs      computed on the fly, band by band (see
+                    ``_iter_neighbor_pairs``), never stored for the whole image
 """
 
 from __future__ import annotations
@@ -53,6 +64,28 @@ PROJECT_SUFFIX = ".cmproj.json"
 # k-means. 256 keeps each merge step tiny (256 x 256 numbers) while being far
 # more colors than any 8-slot result needs.
 PRE_REDUCE_COLORS = 256
+# Pixel-pair work is done in bands of rows holding about this many pixels, so
+# the temporary arrays stay around 100 MB however big the image is.
+ROW_CHUNK_PIXELS = 4_000_000
+# Images with more pixels than this find their unique colors with a lookup
+# table over all 16.7 million possible colors (fast, fixed ~84 MB) instead of
+# sorting every pixel (which needs several pixel-sized temporaries).
+LOOKUP_UNIQUE_MIN_PIXELS = 1_000_000
+# Images with at most this many distinct colors keep a compact list of which
+# colors touch and how often (at most N*N/2 entries, built in one pass and
+# reused). Busier images (noisy, photo-sourced) could have tens of millions of
+# touching color pairs, so for them the pixels are re-walked band by band.
+COMPACT_PAIRS_MAX_COLORS = 2048
+
+# Export file types: name -> (file extension, Pillow format name). All are
+# lossless on purpose: JPG/lossy WEBP blur the hard edges between slots and
+# invent in-between colors the material would read as wrong slots.
+IMAGE_FORMATS: dict[str, tuple[str, str]] = {
+    "png": (".png", "PNG"),
+    "tga": (".tga", "TGA"),
+    "bmp": (".bmp", "BMP"),
+    "tiff": (".tif", "TIFF"),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -80,12 +113,15 @@ class Settings:
             neighbor contrast (grain, borders); higher keeps each group's
             color closer to its members. 1.0 is a good default; 0 ignores
             accuracy completely.
+        image_format: File type for exported images, a key of
+            :data:`IMAGE_FORMATS` ("png", "tga", "bmp" or "tiff").
     """
     k: int = 8
     alpha_threshold: int = 8
     ignore_alpha: bool = False
     seed: int = 0
     detail_balance: float = 1.0
+    image_format: str = "png"
 
     def validate(self) -> None:
         if not 1 <= self.k <= MAX_GROUPS:
@@ -94,6 +130,9 @@ class Settings:
             raise ValueError(f"alpha_threshold must be 0-255, got {self.alpha_threshold}")
         if not self.detail_balance >= 0:     # `not >=` also rejects NaN
             raise ValueError(f"detail_balance must be 0 or more, got {self.detail_balance}")
+        if self.image_format not in IMAGE_FORMATS:
+            raise ValueError(f"image_format must be one of {', '.join(IMAGE_FORMATS)}, "
+                             f"got {self.image_format!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -106,15 +145,69 @@ def _pack_rgb(rgb: np.ndarray) -> np.ndarray:
     Why: ``np.unique`` on rows of a 2-D array is slow, but on a flat array of
     integers it's a fast sort. Packing turns each color into one sortable
     number: red goes into bits 16-23, green into 8-15, blue into 0-7.
+
+    Built one channel at a time with in-place operations (``<<=``, ``|=``),
+    so a huge image needs one uint32 array, not four.
     """
-    rgb = rgb.astype(np.uint32)
-    return (rgb[..., 0] << 16) | (rgb[..., 1] << 8) | rgb[..., 2]
+    rgb = np.asarray(rgb)
+    packed = rgb[..., 0].astype(np.uint32)
+    packed <<= 8
+    packed |= rgb[..., 1]
+    packed <<= 8
+    packed |= rgb[..., 2]
+    return packed
 
 
 def _unpack_rgb(packed: np.ndarray) -> np.ndarray:
     """Inverse of :func:`_pack_rgb`: uint32 0xRRGGBB -> (..., 3) uint8."""
     return np.stack([(packed >> 16) & 255, (packed >> 8) & 255, packed & 255],
                     axis=-1).astype(np.uint8)
+
+
+def image_to_rgba8(image: Image.Image) -> np.ndarray:
+    """Any Pillow image -> (H, W, 4) uint8 RGBA array.
+
+    ``image.convert("RGBA")`` handles most modes (RGB, palette, grayscale,
+    CMYK, ...), but not high-bit-depth ones: Pillow *clips* 16-bit grayscale
+    to 0-255 (so almost everything turns white) and float images in 0..1
+    come out nearly black. Those are scaled to 8 bits here first.
+    (16-bit RGB/RGBA files are already reduced to 8 bits by Pillow on load.)
+    """
+    if image.mode.startswith("I;16") or image.mode in ("I", "F"):
+        arr = np.asarray(image, dtype=np.float64)
+        if image.mode == "F" and arr.size and np.nanmax(arr) <= 1.0:
+            arr = arr * 255.0                      # float image stored as 0..1
+        elif image.mode != "F" and (image.mode.startswith("I;16") or
+                                    (arr.size and arr.max() > 255)):
+            arr = arr / 257.0                      # 0..65535 -> 0..255
+        gray = np.nan_to_num(arr).round().clip(0, 255).astype(np.uint8)
+        alpha = np.full_like(gray, 255)
+        return np.stack([gray, gray, gray, alpha], axis=-1)
+    if image.mode != "RGBA":
+        image = image.convert("RGBA")
+    return np.asarray(image, dtype=np.uint8)
+
+
+def _unique_colors(packed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Distinct packed colors (sorted) and each pixel's index into them.
+
+    Small images use ``np.unique``, which sorts all pixels. For big images a
+    *lookup table* is much lighter: there are only 2**24 possible RGB colors,
+    so we tick each color that occurs in a 16.7-million-entry yes/no table,
+    list the ticked ones (already sorted), and number them. Then each pixel's
+    index is just ``table[pixel_color]``. No sort, and only one pixel-sized
+    result array.
+    """
+    if packed.size < LOOKUP_UNIQUE_MIN_PIXELS:
+        uniq, inverse = np.unique(packed, return_inverse=True)
+        return uniq.astype(np.uint32), inverse.ravel().astype(np.int32)
+    present = np.zeros(1 << 24, dtype=bool)
+    present[packed] = True
+    uniq = np.flatnonzero(present).astype(np.uint32)
+    del present
+    table = np.zeros(1 << 24, dtype=np.int32)
+    table[uniq] = np.arange(len(uniq), dtype=np.int32)
+    return uniq, table[packed]
 
 
 def _sq_dists(points: np.ndarray, centers: np.ndarray) -> np.ndarray:
@@ -380,6 +473,51 @@ def assign_slots(group_lab: np.ndarray) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# Saving images
+# ---------------------------------------------------------------------------
+
+def _is_opaque(image: Image.Image) -> bool:
+    """True if the image has no alpha channel or every pixel's alpha is 255."""
+    if image.mode != "RGBA":
+        return True
+    return bool(np.asarray(image.getchannel("A")).min() == 255)
+
+
+def _check_format_can_store(image: Image.Image, fmt: str) -> None:
+    """Raise ValueError if ``fmt`` would silently lose part of ``image``.
+
+    Pillow writes BMP without alpha, so a BMP of a mask with transparent
+    pixels would quietly turn them opaque.
+    """
+    if fmt == "bmp" and not _is_opaque(image):
+        raise ValueError("BMP can't store transparency. Use PNG, TGA or TIFF, "
+                         "or turn on Ignore Alpha.")
+
+
+def save_image(image: Image.Image, path: str | Path, fmt: str, tga_rle: bool = False) -> None:
+    """Save ``image`` as ``fmt`` (a key of :data:`IMAGE_FORMATS`), losslessly.
+
+    - PNG and TIFF: RGBA, as before (TIFF with lossless LZW compression).
+    - TGA and BMP: 24-bit RGB when every pixel is opaque (the most compatible
+      form; Unreal then makes a texture without an alpha channel), 32-bit
+      RGBA otherwise (TGA only, see :func:`_check_format_can_store`). TGA is
+      uncompressed unless ``tga_rle`` is set.
+    """
+    if fmt not in IMAGE_FORMATS:
+        raise ValueError(f"Unknown image format {fmt!r}")
+    _check_format_can_store(image, fmt)
+    pil_format = IMAGE_FORMATS[fmt][1]
+    options: dict = {}
+    if fmt in ("tga", "bmp") and _is_opaque(image):
+        image = image.convert("RGB")
+    if fmt == "tga":
+        options["compression"] = "tga_rle" if tga_rle else None
+    elif fmt == "tiff":
+        options["compression"] = "tiff_lzw"
+    image.save(path, pil_format, **options)
+
+
+# ---------------------------------------------------------------------------
 # The project: one image + its grouping
 # ---------------------------------------------------------------------------
 
@@ -415,13 +553,15 @@ class ColorMaskProject:
 
         # Convert to RGBA so every image (RGB, palette, grayscale, 16-bit...)
         # looks the same to the rest of the code: (H, W, 4) uint8.
-        self.rgba = np.asarray(image.convert("RGBA"), dtype=np.uint8)
+        self.rgba = image_to_rgba8(image)
         self.height, self.width = self.rgba.shape[:2]
+        if self.height == 0 or self.width == 0:
+            raise ValueError(f"The image is empty ({self.width}x{self.height} pixels).")
 
         # Distinct colors + inverse index (see module docstring).
-        packed = _pack_rgb(self.rgba[..., :3]).ravel()
-        uniq, self.inverse = np.unique(packed, return_inverse=True)
-        self.inverse = self.inverse.ravel()  # numpy 2 may keep the input shape
+        packed = _pack_rgb(self.rgba).ravel()   # _pack_rgb only reads R, G, B
+        uniq, self.inverse = _unique_colors(packed)
+        del packed
         self.colors = _unpack_rgb(uniq)
         self.colors_lab = palette.srgb_to_lab(self.colors)
         self._packed_colors = uniq          # sorted: lets us look colors up fast
@@ -438,9 +578,18 @@ class ColorMaskProject:
         (``ColorMaskProject.from_file(...)``) and receives the class as
         ``cls``, a common pattern for "alternative constructors".
         """
-        with Image.open(path) as img:
-            img.load()  # read pixels now, before the file is closed
-            return cls(img, settings, source_path=path)
+        # Pillow refuses images above ~179 megapixels (and warns above ~89)
+        # as a guard against "decompression bomb" files from the internet.
+        # These are the user's own textures, so any size is allowed. The old
+        # limit is restored afterwards so other code using Pillow is unaffected.
+        old_limit = Image.MAX_IMAGE_PIXELS
+        Image.MAX_IMAGE_PIXELS = None
+        try:
+            with Image.open(path) as img:
+                img.load()  # read pixels now, before the file is closed
+                return cls(img, settings, source_path=path)
+        finally:
+            Image.MAX_IMAGE_PIXELS = old_limit
 
     # -- alpha policy -------------------------------------------------------
 
@@ -458,45 +607,120 @@ class ColorMaskProject:
         # bincount over the inverse index of counted pixels = pixels per color.
         self.counts = np.bincount(self.inverse[counted], minlength=len(self.colors))
         self.total_counted = int(counted.sum())
-        # Which pixels count changed, so the neighbor statistics must be
-        # rebuilt. They're computed lazily (on first use) by _touch_pairs.
-        self._touch: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
-        # Same for the cached big-image pre-reduce: (seed, labels).
+        # Which pixels count changed, so the cached neighbor statistics must
+        # be rebuilt. They're computed lazily, on first use:
+        # the touch matrix used by auto_group: (key, matrix)
+        self._touch_cache: tuple[tuple, np.ndarray] | None = None
+        # the grouping-independent part of fidelity_report: (pairs, contrast)
+        self._fidelity_base: tuple[int, float] | None = None
+        # the compact color-pair list (a, b, count), for images with few colors
+        self._pairs_cache: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+        # the big-image pre-reduce: (seed, labels)
         self._pre_reduce: tuple[int, np.ndarray] | None = None
 
-    def _touch_pairs(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Which colors are pixel neighbors, and how often.
+    def _iter_neighbor_pairs(self):
+        """Yield ``(a, b)`` color-index arrays for neighboring pixel pairs.
 
         Every pixel is compared with its right and its lower neighbor (that
         covers each neighboring pair exactly once). Pairs where both pixels
         have the *same* color carry no detail and are skipped, as are pairs
         involving a pixel that doesn't count (transparent).
 
-        To count pairs fast, each pair of color indices (a, b) with a < b is
-        packed into one integer ``a * N + b`` (the same trick as
-        :func:`_pack_rgb`), and ``np.unique(..., return_counts=True)`` counts
-        each distinct pair in one sort.
-
-        Returns:
-            ``(a, b, count)``: three equal-length arrays. Color ``a[i]`` and
-            color ``b[i]`` touch ``count[i]`` times.
+        The image is walked in bands of rows (about ``ROW_CHUNK_PIXELS``
+        pixels each), so even a 16k texture never needs more than a band's
+        worth of temporary arrays. A ``yield`` makes this a *generator*: the
+        caller's ``for`` loop gets one band's pairs at a time.
         """
-        if self._touch is None:
-            n = len(self.colors)
-            idx = self.inverse.reshape(self.height, self.width)
-            ok = self.counted_mask.reshape(self.height, self.width)
-            keys = []
-            # (left, right) pixel pairs, then (top, bottom) pixel pairs.
+        h, w = self.height, self.width
+        idx = self.inverse.reshape(h, w)
+        ok = self.counted_mask.reshape(h, w)
+        rows = max(1, ROW_CHUNK_PIXELS // w)
+        for r0 in range(0, h, rows):
+            r1 = min(h, r0 + rows)
+            # One extra row below the band, for the vertical pairs that
+            # straddle the band's last row and the next band's first row.
+            i, o = idx[r0:min(h, r1 + 1)], ok[r0:min(h, r1 + 1)]
+            ib, ob = i[:r1 - r0], o[:r1 - r0]        # the band itself
             for first, second, ok1, ok2 in (
-                    (idx[:, :-1], idx[:, 1:], ok[:, :-1], ok[:, 1:]),
-                    (idx[:-1, :], idx[1:, :], ok[:-1, :], ok[1:, :])):
+                    (ib[:, :-1], ib[:, 1:], ob[:, :-1], ob[:, 1:]),   # left | right
+                    (i[:-1, :], i[1:, :], o[:-1, :], o[1:, :])):      # top / bottom
                 sel = ok1 & ok2 & (first != second)
-                lo = np.minimum(first[sel], second[sel]).astype(np.int64)
-                hi = np.maximum(first[sel], second[sel]).astype(np.int64)
-                keys.append(lo * n + hi)
-            pairs, count = np.unique(np.concatenate(keys), return_counts=True)
-            self._touch = (pairs // n, pairs % n, count)
-        return self._touch
+                if sel.any():
+                    yield first[sel], second[sel]
+
+    def _touch_pairs(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Which colors are pixel neighbors, and how often, as a pair list.
+
+        Returns ``(a, b, count)`` with ``a < b``: color ``a[i]`` and color
+        ``b[i]`` touch ``count[i]`` times. Each pair (a, b) is packed into one
+        integer ``a * N + b`` (the same trick as :func:`_pack_rgb`) and
+        ``np.unique(..., return_counts=True)`` counts them in one sort.
+
+        For images with few colors this is :meth:`_compact_pairs` (cached).
+        Otherwise it's built here on demand, for inspection and tests only:
+        on a noisy 8k texture it can hold tens of millions of pairs, so
+        grouping and the fidelity numbers accumulate what they need band by
+        band instead (:meth:`_touch_matrix`, :meth:`fidelity_report`).
+        """
+        compact = self._compact_pairs()
+        if compact is not None:
+            return compact
+        n = len(self.colors)
+        keys = [np.minimum(a, b).astype(np.int64) * n + np.maximum(a, b)
+                for a, b in self._iter_neighbor_pairs()]
+        if not keys:
+            empty = np.zeros(0, dtype=np.int64)
+            return empty, empty, empty
+        pairs, count = np.unique(np.concatenate(keys), return_counts=True)
+        return pairs // n, pairs % n, count
+
+    def _compact_pairs(self) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+        """The touching-color list ``(a, b, count)`` if the image has at most
+        ``COMPACT_PAIRS_MAX_COLORS`` colors, else ``None``. Cached.
+
+        With N colors there are at most N*N ordered pairs, so each band's
+        pairs can be counted straight into an N*N table with ``np.bincount``
+        on ``a * N + b`` (no sorting). Then (a, b) and (b, a) are added
+        together and only the pairs that actually occur are kept.
+        """
+        n = len(self.colors)
+        if n > COMPACT_PAIRS_MAX_COLORS:
+            return None
+        if self._pairs_cache is None:
+            table = np.zeros(n * n, dtype=np.int64)
+            for a, b in self._iter_neighbor_pairs():
+                table += np.bincount(a.astype(np.int64) * n + b, minlength=n * n)
+            sq = table.reshape(n, n)
+            sym = np.triu(sq + sq.T, k=1)       # a < b, both directions summed
+            a, b = np.nonzero(sym)
+            self._pairs_cache = (a, b, sym[a, b])
+        return self._pairs_cache
+
+    def _touch_matrix(self, cluster_of_color: np.ndarray, m: int, key: tuple) -> np.ndarray:
+        """(m, m) symmetric matrix: how often clusters touch.
+
+        ``cluster_of_color`` maps every color index to a cluster 0..m-1.
+        Each band's pairs are turned into cluster pairs and counted with
+        ``np.bincount`` on the packed key ``ca * m + cb``, which is a tiny
+        (m*m) array however many pixels there are. The result is cached under
+        ``key`` (it changes only when the clusters or the alpha policy do).
+        """
+        if self._touch_cache is not None and self._touch_cache[0] == key:
+            return self._touch_cache[1]
+        counts = np.zeros(m * m, dtype=np.int64)
+        compact = self._compact_pairs()
+        if compact is not None:                 # few colors: use the pair list
+            a, b, count = compact
+            keys = cluster_of_color[a].astype(np.int64) * m + cluster_of_color[b]
+            counts += np.bincount(keys, weights=count, minlength=m * m).astype(np.int64)
+        else:                                   # many colors: walk the pixels
+            for a, b in self._iter_neighbor_pairs():
+                ca = cluster_of_color[a].astype(np.int64)
+                counts += np.bincount(ca * m + cluster_of_color[b], minlength=m * m)
+        touch = counts.reshape(m, m).astype(np.float64)
+        touch = touch + touch.T              # (a, b) and (b, a) are the same pair
+        self._touch_cache = (key, touch)
+        return touch
 
     def set_alpha_options(self, alpha_threshold: int | None = None,
                           ignore_alpha: bool | None = None) -> None:
@@ -575,17 +799,13 @@ class ColorMaskProject:
         cl_lab = np.stack([np.bincount(pre, weights=w * lab[:, d], minlength=m)
                            for d in range(3)], axis=1) / np.maximum(cl_w, 1e-12)[:, None]
 
-        # Turn color-level touch pairs into a cluster-level touch matrix.
-        # `pos` maps a color index to its row in `idx` (-1 = not active).
-        pos = np.full(len(self.colors), -1, dtype=np.int64)
-        pos[idx] = np.arange(len(idx))
-        a, b, count = self._touch_pairs()
-        keep = (pos[a] >= 0) & (pos[b] >= 0)
-        touch = np.zeros((m, m))
-        # np.add.at adds correctly even when the same (row, col) appears many
-        # times; touch[rows, cols] += count would keep only one of them.
-        np.add.at(touch, (pre[pos[a[keep]]], pre[pos[b[keep]]]), count[keep])
-        touch = touch + touch.T              # make it symmetric
+        # Cluster-level touch matrix. Every color gets a cluster number;
+        # inactive colors (only in transparent pixels) never appear in a
+        # counted pair, so their 0 is never used.
+        cluster_of_color = np.zeros(len(self.colors), dtype=np.int64)
+        cluster_of_color[idx] = pre
+        key = (self.settings.seed, len(idx), m)
+        touch = self._touch_matrix(cluster_of_color, m, key)
 
         merged = touch_aware_merge(cl_lab, cl_w, touch, self.settings.k,
                                    self.settings.detail_balance)
@@ -623,15 +843,46 @@ class ColorMaskProject:
         else:
             mean_err = p95 = 0.0
 
-        a, b, count = self._touch_pairs()
-        if count.sum() == 0:                 # flat image: nothing to lose
+        # Neighbor pairs: from the compact pair list when the image has few
+        # colors, else by walking the pixels band by band. The "before" side
+        # (how many differing pairs, and their total contrast in the
+        # original) doesn't depend on the grouping, so it's computed once and
+        # cached; later calls only add up the "after" side.
+        g = self.num_groups
+        group_dist = np.sqrt(_sq_dists(rep_lab, rep_lab)).ravel()   # (G*G,) lookup
+        labels = self.labels.astype(np.int32)       # smaller = faster lookups
+        need_base = self._fidelity_base is None
+        pairs = kept = 0
+        before_sum = after_sum = 0.0
+        compact = self._compact_pairs()
+        if compact is not None:
+            a, b, count = compact
+            key = labels[a] * g + labels[b]
+            kept = int(count[labels[a] != labels[b]].sum())
+            after_sum = float((count * group_dist[key]).sum())
+            if need_base:
+                pairs = int(count.sum())
+                d = self.colors_lab[a] - self.colors_lab[b]
+                before_sum = float((count * np.sqrt(np.einsum("ij,ij->i", d, d))).sum())
+        else:
+            lab32 = self.colors_lab.astype(np.float32) if need_base else None
+            for a, b in self._iter_neighbor_pairs():
+                la, lb = labels[a], labels[b]
+                kept += int(np.count_nonzero(la != lb))
+                after_sum += float(group_dist[la * g + lb].sum())
+                if lab32 is not None:
+                    pairs += len(a)
+                    d = lab32[a] - lab32[b]
+                    before_sum += float(np.sqrt(np.einsum("ij,ij->i", d, d)).sum(dtype=np.float64))
+        if need_base:
+            self._fidelity_base = (pairs, before_sum)
+        assert self._fidelity_base is not None
+        pairs, before_sum = self._fidelity_base
+        if pairs == 0:                       # flat image: nothing to lose
             edges_kept = contrast_kept = 1.0
         else:
-            la, lb = self.labels[a], self.labels[b]
-            edges_kept = float(count[la != lb].sum() / count.sum())
-            before = np.sqrt(((self.colors_lab[a] - self.colors_lab[b]) ** 2).sum(axis=1))
-            after = np.sqrt(((rep_lab[la] - rep_lab[lb]) ** 2).sum(axis=1))
-            contrast_kept = float((count * after).sum() / (count * before).sum())
+            edges_kept = kept / pairs
+            contrast_kept = after_sum / before_sum if before_sum > 0 else 1.0
         return {"mean_delta_e": round(mean_err, 3), "p95_delta_e": round(p95, 3),
                 "edges_kept": round(edges_kept, 4), "contrast_kept": round(contrast_kept, 4)}
 
@@ -808,12 +1059,11 @@ class ColorMaskProject:
         and a reshape replace a loop over millions of pixels.
         """
         per_color = lut_rgb[self.labels]
-        rgb = per_color[self.inverse].reshape(self.height, self.width, 3)
-        if self.settings.ignore_alpha:
-            alpha = np.full((self.height, self.width, 1), 255, dtype=np.uint8)
-        else:
-            alpha = self.rgba[..., 3:4]
-        return Image.fromarray(np.concatenate([rgb, alpha], axis=-1), "RGBA")
+        out = np.empty((self.height, self.width, 4), dtype=np.uint8)
+        # Fill the output in place (no full-size temporaries to glue together).
+        out[..., :3] = per_color[self.inverse].reshape(self.height, self.width, 3)
+        out[..., 3] = 255 if self.settings.ignore_alpha else self.rgba[..., 3]
+        return Image.fromarray(out, "RGBA")
 
     def render_mask(self) -> Image.Image:
         """The 8-color mask: every pixel is exactly one RGBCMYWK corner color."""
@@ -828,12 +1078,14 @@ class ColorMaskProject:
 
     # -- export -------------------------------------------------------------
 
-    def colors_report(self) -> dict:
+    def colors_report(self, mask_file: str | None = None) -> dict:
         """Everything you need to set up the material instance, as a dict.
 
         One entry per slot (all 8, unused ones flagged), with the parameter
         name, the hex to paste, linear floats, coverage and every original
-        color that was merged into it.
+        color that was merged into it. ``mask_file`` (the exported mask's file
+        name) is included when given, so the report says which file it
+        belongs to.
         """
         by_slot = {s: g for g, s in enumerate(self.group_slot)}
         slots = []
@@ -865,18 +1117,21 @@ class ColorMaskProject:
             "version": __version__,
             "source": self.source_path.name if self.source_path else None,
             "size": [self.width, self.height],
+            "mask_file": mask_file,
             "settings": asdict(self.settings),
             "fidelity": self.fidelity_report() if self.group_slot else None,
             "slots": slots,
         }
 
-    def colors_text(self, max_members: int = 16) -> str:
+    def colors_text(self, max_members: int = 16, mask_file: str | None = None) -> str:
         """A human-friendly version of :meth:`colors_report` for a .txt file."""
-        rep = self.colors_report()
+        rep = self.colors_report(mask_file)
         lines = [
             f"ColorMask Mapper {rep['version']}  -  source: {rep['source']}  ({rep['size'][0]}x{rep['size'][1]})",
-            "Paste each hex into the matching material-instance parameter (color picker > Hex sRGB).",
         ]
+        if mask_file:
+            lines.append(f"Mask: {mask_file}")
+        lines.append("Paste each hex into the matching material-instance parameter (color picker > Hex sRGB).")
         if rep["fidelity"]:
             lines.append(f"Fidelity: {self.fidelity_text()}")
         lines.append("")
@@ -893,26 +1148,53 @@ class ColorMaskProject:
         return "\n".join(lines) + "\n"
 
     def export(self, out_dir: str | Path, stem: str | None = None,
-               save_project: bool = True, save_reconstruction: bool = False) -> dict[str, Path]:
+               save_project: bool = True, save_reconstruction: bool = False,
+               image_format: str | None = None, tga_rle: bool = False) -> dict[str, Path]:
         """Write all output files and return their paths.
 
-        Files: ``<stem>_mask.png``, ``<stem>_colors.json``, ``<stem>_colors.txt``,
-        optionally ``<stem>_reconstruction.png`` and ``<stem>.cmproj.json``.
+        Files: ``<stem>_mask.<ext>``, ``<stem>_colors.json``, ``<stem>_colors.txt``,
+        optionally ``<stem>_reconstruction.<ext>`` and ``<stem>.cmproj.json``.
+
+        Args:
+            image_format: "png", "tga", "bmp" or "tiff" (see
+                :data:`IMAGE_FORMATS`). ``None`` uses ``settings.image_format``;
+                a value given here is also stored there, so the project file
+                remembers it.
+            tga_rle: Compress TGA files with run-length encoding (smaller,
+                still lossless). Off by default: uncompressed TGA is the most
+                widely supported.
+
+        Raises:
+            ValueError: unknown format, or BMP with transparency (see
+                :func:`save_image`). Nothing is written in that case.
         """
+        if image_format is not None:
+            fmt = image_format.lower()
+            if fmt not in IMAGE_FORMATS:     # check before touching settings
+                raise ValueError(f"image_format must be one of {', '.join(IMAGE_FORMATS)}, "
+                                 f"got {image_format!r}")
+            self.settings.image_format = fmt
+        fmt = self.settings.image_format
+        ext = IMAGE_FORMATS[fmt][0]
+        mask = self.render_mask()
+        _check_format_can_store(mask, fmt)   # fail before writing anything
+
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
         stem = stem or (self.source_path.stem if self.source_path else "image")
         paths = {
-            "mask": out / f"{stem}_mask.png",
+            "mask": out / f"{stem}_mask{ext}",
             "colors_json": out / f"{stem}_colors.json",
             "colors_txt": out / f"{stem}_colors.txt",
         }
-        self.render_mask().save(paths["mask"])
-        paths["colors_json"].write_text(json.dumps(self.colors_report(), indent=2), encoding="utf-8")
-        paths["colors_txt"].write_text(self.colors_text(), encoding="utf-8")
+        save_image(mask, paths["mask"], fmt, tga_rle=tga_rle)
+        del mask
+        name = paths["mask"].name
+        paths["colors_json"].write_text(json.dumps(self.colors_report(name), indent=2), encoding="utf-8")
+        paths["colors_txt"].write_text(self.colors_text(mask_file=name), encoding="utf-8")
         if save_reconstruction:
-            paths["reconstruction"] = out / f"{stem}_reconstruction.png"
-            self.render_reconstruction().save(paths["reconstruction"])
+            paths["reconstruction"] = out / f"{stem}_reconstruction{ext}"
+            save_image(self.render_reconstruction(), paths["reconstruction"], fmt, tga_rle=tga_rle)
         if save_project:
             paths["project"] = out / f"{stem}{PROJECT_SUFFIX}"
             self.save_project(paths["project"])

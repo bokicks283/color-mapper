@@ -59,9 +59,11 @@ Numpy note: every function takes arrays of *any* shape ending in 3. `lin @ M.T` 
 A 2048² texture has 4.2 million pixels but maybe 20,000 distinct colors. So the tool:
 
 1. **Packs** each color into one integer: `0xRRGGBB` (`_pack_rgb`). Sorting integers is much faster than sorting rows.
-2. Calls `np.unique(packed, return_inverse=True)`, which returns:
+2. Finds the distinct colors and, for every pixel, which one it uses (`_unique_colors`):
    - `colors`: the N distinct colors,
-   - `inverse`: for each pixel, the index of its color in `colors`.
+   - `inverse`: for each pixel, the index of its color in `colors` (stored as int32, half the memory of the default int64).
+
+   Small images use `np.unique(packed, return_inverse=True)`, which sorts all pixels. Big ones (over a million pixels) use a **lookup table** instead: there are only 2²⁴ = 16.7 million possible RGB colors, so we tick each color that occurs in a yes/no table of that size, list the ticked ones (already in sorted order), and number them. A pixel's index is then just `table[pixel_color]`. No sort, and no pixel-sized temporaries besides the result.
 
 Everything afterwards works on the N colors, not the millions of pixels. To produce an output image we only decide one output color per **unique color** (a lookup table, "LUT") and expand it with `lut[inverse]`:
 
@@ -72,6 +74,28 @@ mask = SLOT_RGB[group_slot][labels][inverse].reshape(H, W, 3)
 ```
 
 Two array lookups replace a per-pixel loop. See `_render`.
+
+### Loading any image (`image_to_rgba8`, `from_file`)
+Everything is turned into 8-bit RGBA first. `Image.convert("RGBA")` handles most modes (RGB, palette with transparency, grayscale, CMYK), but two kinds go wrong silently: Pillow **clips** 16-bit grayscale to 0-255, so most of the image turns white, and float images stored as 0..1 come out nearly black. `image_to_rgba8` scales those to 8 bits itself (`/257` for 16-bit, `×255` for 0..1 floats). 16-bit RGB files are already reduced to 8 bits by Pillow when it opens them.
+
+Pillow also refuses images over about 179 megapixels (and warns above 89). It's a guard against "decompression bomb" files from the internet. `from_file` lifts that limit just while it opens the user's own texture, then puts it back.
+
+### Any resolution: keeping memory flat
+An 8192² texture has 67 million pixels, and every full-size int64 array of it is 537 MB. Version 0.2 made several of those at once and peaked at about **11 GB** on a busy 8k texture. The fixes:
+
+- `_pack_rgb` builds the packed colors one channel at a time with in-place `<<=` and `|=`, instead of first making a uint32 copy of all three channels.
+- The lookup-table unique (above) and an int32 `inverse`.
+- Everything about **neighboring pixels** (section 4) walks the image in **bands of rows**, about `ROW_CHUNK_PIXELS` = 4 million pixels each (`_iter_neighbor_pairs`, a generator). Each band's pairs are counted and thrown away, so the temporary arrays stay around 100 MB whatever the image size. One extra row is included below each band so the vertical pairs between two bands aren't missed.
+- `_render` fills the output RGBA array in place instead of gluing an RGB and an alpha array together.
+
+Measured on synthetic textures (`load` = open + unique colors; `group` = auto-group; `stats` = fidelity numbers + both renders):
+
+| Image | Colors | 0.2: time / peak RAM | now: time / peak RAM |
+|---|---|---|---|
+| 8192², wood-like | 86 | 10 s / — | 4.7 s / 1.7 GB |
+| 8192², noisy | 49,536 | 36.5 s / 10.9 GB | 15 s / 1.7 GB |
+| 16384×4096, noisy | 50,688 | 35 s / — | 15 s / 1.7 GB |
+| 14000×13000 (182 MP) | 88 | refused by Pillow | 12 s / 4.5 GB |
 
 ### Alpha (`_update_counts`)
 `counts[i]` = how many **counted** pixels use color `i`. A pixel counts if `alpha >= alpha_threshold`, or always when `ignore_alpha` is on. Colors used only by transparent pixels get weight 0: they don't steer the grouping, but they're still assigned to their nearest group, so mip-maps near transparent edges stay sensible. With `ignore_alpha`, the output's alpha is forced to 255.
@@ -85,8 +109,11 @@ Version 0.1 grouped colors with k-means (section 4b), which only asks **how simi
 
 The lesson: **detail is a property of neighboring pixels.** Grain, borders and scratches are colors that are similar but sit right next to each other. Two colors that never touch (the same tone in two far-apart planks, say) can share a slot without anyone noticing.
 
-### 4b. Touch counts (`_touch_pairs`)
-For every pixel we look at its right and lower neighbor; that visits each neighboring pair once. If the two colors differ, we record the pair `(a, b)`. Counting all pairs is the same packing trick as `_pack_rgb`: encode `(a, b)` as one integer `a*N + b`, then `np.unique(..., return_counts=True)`. The result is three arrays `a, b, count`, meaning "color a touches color b `count` times". Transparent pixels are skipped.
+### 4b. Touch counts (`_iter_neighbor_pairs`, `_compact_pairs`, `_touch_matrix`)
+For every pixel we look at its right and lower neighbor; that visits each neighboring pair once. If the two colors differ (and both pixels count), the pair `(a, b)` is a place where the image has detail. The pixels are walked band by band (section 3), and the pairs are counted with the packing trick from `_pack_rgb`: encode `(a, b)` as one integer, then count with `np.bincount`.
+
+- **Few colors** (up to `COMPACT_PAIRS_MAX_COLORS` = 2048, which is most textures): there are at most N² pairs, so each band is counted straight into an N×N table. The non-zero entries become three arrays `a, b, count` ("color a touches color b `count` times"), built once and cached. Grouping and the fidelity numbers then work on this small list. The pixels are never walked again.
+- **Many colors** (noisy, photo-sourced textures): the pair list could have tens of millions of entries, so it isn't stored. `_touch_matrix` re-walks the bands and counts straight into the small cluster-level matrix the merge needs (see "Big images" below), and `fidelity_report` adds up its numbers band by band.
 
 ### 4c. The merge loop
 It's bottom-up ("agglomerative") clustering:
@@ -108,7 +135,7 @@ The cost table is built in one go with broadcasting (`means[rows[:, None]] - mea
 
 **Big images.** A photo can have 20,000+ colors, and 20,000² pairs is far too many. `_detail_aware_labels` first squeezes the colors into 256 tiny clusters with k-means (`PRE_REDUCE_COLORS`), adds their touch counts together into a 256×256 matrix, and runs the merge from there. 256 clusters are far finer than anything visible, so the pre-reduce doesn't erase detail itself.
 
-**Caching.** The pre-reduce depends only on the colors, their pixel counts and the seed, not on `k` or `detail_balance`. So it's computed once and kept in `self._pre_reduce`. The touch pairs are cached the same way in `self._touch`. Both caches are cleared in `_update_counts` when the alpha settings change which pixels count. That's why dragging the GUI's Detail slider re-groups a big image in about 0.04 s after the first 1.5 s.
+**Caching.** The pre-reduce depends only on the colors, their pixel counts and the seed, not on `k` or `detail_balance`. So it's computed once and kept in `self._pre_reduce`. The touch matrix (`self._touch_cache`), the compact pair list (`self._pairs_cache`) and the grouping-independent half of the fidelity numbers (`self._fidelity_base`) are cached the same way. All of them are cleared in `_update_counts` when the alpha settings change which pixels count. That's why dragging the GUI's Detail slider re-groups a big image in about 0.04 s after the first 1.5 s.
 
 **Measured on the wood texture:**
 
@@ -168,8 +195,12 @@ The GUI's **undo** saves `snapshot()` (a copy of both arrays) before each edit.
 ## 7. Export and projects
 
 - `colors_report()` builds one entry per slot: parameter name, sRGB hex, linear floats, coverage, and every original color in the group. It also includes a `"fidelity"` block (section 4d), which `colors_text()` prints as a `Fidelity:` line at the top of the .txt.
-- `project_dict()` saves the *mapping* as `slot → list of hex colors`, plus the settings (including `detail_balance`).
-  - Projects saved by 0.1.x have no `detail_balance`. `apply_project()` only passes the settings it knows to `Settings(...)`, so missing ones get their defaults (1.0). The saved groups are applied exactly as stored, so old projects give the same mask.
+- **File types** (`save_image`, `IMAGE_FORMATS`): the mask and reconstruction are written as PNG, TGA, BMP or TIFF, chosen by `Settings.image_format` (CLI `--format`). All are lossless. Lossy JPG/WEBP are left out on purpose: they blur the hard slot edges into in-between colors, which the trilinear material reads as other slots.
+  - TGA and BMP are written as 24-bit RGB when every pixel is opaque (the most compatible form), TGA as 32-bit RGBA otherwise. TGA is uncompressed unless `tga_rle=True`. TIFF uses lossless LZW.
+  - Pillow writes BMP without alpha, so `export()` refuses BMP for a mask with transparent pixels *before* writing any file, rather than silently making them opaque.
+  - The reports name the mask file (`"mask_file"` in the JSON, a `Mask:` line in the .txt).
+- `project_dict()` saves the *mapping* as `slot → list of hex colors`, plus the settings (including `detail_balance` and `image_format`).
+  - Projects saved by 0.1.x have no `detail_balance`, and ones saved by 0.2.x no `image_format`. `apply_project()` only passes the settings it knows to `Settings(...)`, so missing ones get their defaults (1.0 and `"png"`). The saved groups are applied exactly as stored, so old projects give the same mask.
   - `apply_project()` re-applies it, matching exact colors with a binary search (`np.searchsorted` on the packed integers).
   - Colors that aren't in the saved mapping go to the group of the nearest saved color in Lab.
   - That's how one hand-tuned mapping can batch-process texture variants.
@@ -178,7 +209,7 @@ The GUI's **undo** saves `snapshot()` (a copy of both arrays) before each edit.
 
 ## 8. The front-ends
 
-- **`cli.py`**: `argparse` turns the option definitions into parsing, validation and `--help`. `--alpha-threshold` and `--ignore-alpha` are a *mutually exclusive group*. `--detail-balance` sets `Settings.detail_balance`. After each image the CLI prints the fidelity line. `main(argv)` returns an exit code, and tests call it directly.
+- **`cli.py`**: `argparse` turns the option definitions into parsing, validation and `--help`. `--alpha-threshold` and `--ignore-alpha` are a *mutually exclusive group*. `--detail-balance` sets `Settings.detail_balance`, `--format` sets `Settings.image_format` (`type=str.lower` makes `TGA` work too). After each image the CLI prints the fidelity line. `main(argv)` returns an exit code, and tests call it directly.
 - **`gui.py`**: tkinter. The key ideas are documented at the top of the file: the event loop, Tk variables, `root.after` for thread hand-off, and keeping `PhotoImage` references alive. The GUI holds no copy of the data. Every action calls a project method and then `refresh()` redraws from the project.
   - The **Detail ↔ Accuracy slider** is a classic `tk.Scale`; `ttk.Scale` has no `resolution` option for snapping to 0.25 steps. It's bound to `<ButtonRelease-1>`, so grouping reruns once when you let go, not on every pixel of movement.
   - `refresh()` writes `fidelity_text()` into the status bar, so every edit shows what it cost in detail and accuracy.
@@ -204,6 +235,7 @@ The GUI's **undo** saves `snapshot()` (a copy of both arrays) before each edit.
   - It builds images where the right answer is known: two near-identical greys striped together next to two blues that never touch. Grouping must keep the greys apart and let the blues share a slot.
   - A small helper (`old_kmeans_grouping`) reproduces the 0.1 algorithm, so tests can show that the new one keeps more detail.
   - It also checks the touch counts, the >256-color pre-reduce path, the fidelity numbers, and that old projects still load.
+- `test_image_io.py` covers loading every image mode (16-bit, float, palette transparency...), images over Pillow's size limit, 1×1 and fully transparent images, and every export type round-tripping exactly. It also forces the memory-saving paths on small images (with `monkeypatch`, which swaps a module constant for one test) and checks that they give *exactly* the same groups and numbers as the simple paths.
 - `updater.check_for_update(fetch=...)` takes the download function as a parameter. Tests pass a fake one, so they never touch the network. This technique is called *dependency injection*.
 
 Run them with `pytest`, or `pytest -v` to list each test.

@@ -37,10 +37,10 @@ Built for Unreal Engine "color map" materials that blend 8 colors from a mask's 
 
    | File | What it is |
    |---|---|
-   | `name_mask.png` | the 8-color mask to import |
+   | `name_mask.png` | the 8-color mask to import (`.tga`, `.bmp` or `.tif` with `--format`) |
    | `name_colors.txt` | hex code per material parameter, ready to paste, plus a fidelity line (detail kept, color error) |
    | `name_colors.json` | the same plus linear values, coverage, *every* original color per slot, and the fidelity numbers |
-   | `name_reconstruction.png` | preview of the final look |
+   | `name_reconstruction.png` | preview of the final look (same file type as the mask) |
    | `name.cmproj.json` | your grouping edits: reload them later, or reuse them in batch with `--mapping` |
 
 ### Command line
@@ -52,11 +52,14 @@ ColorMaskMapper.exe textures\ --mapping crate.cmproj.json   # batch a folder wit
 ColorMaskMapper.exe sign.png --alpha-threshold 128    # treat alpha < 128 as transparent
 ColorMaskMapper.exe sign.png --ignore-alpha           # opaque output, alpha ignored
 ColorMaskMapper.exe planks.png --detail-balance 0.5   # favor detail (default 1.0; higher = color accuracy)
+ColorMaskMapper.exe crate.png --format tga            # write crate_mask.tga (png, tga, bmp, tiff)
 ColorMaskMapper.exe --check-update
 ColorMaskMapper.exe --help                            # all options
 ```
 
 If you installed with pip (below), the same commands are `colormask-mapper ...` and `colormask-mapper-gui`.
+
+**Image sizes and types.** Any resolution works: 8k and 16k textures, and images over 180 megapixels that Pillow normally refuses. Inputs can be PNG, TGA, JPG, BMP, TIFF or WEBP, including 16-bit and grayscale files. Exports are always lossless (PNG, TGA, BMP or TIFF). JPG isn't offered because its compression blurs the hard edges between slots into colors that select the wrong material slot. BMP can't hold transparency, so for masks with transparent pixels use PNG, TGA or TIFF (or **Ignore alpha**). TGA is written uncompressed (`--tga-rle` compresses it, still lossless) and as 24-bit RGB when the mask is fully opaque.
 
 ---
 
@@ -64,7 +67,7 @@ If you installed with pip (below), the same commands are `colormask-mapper ...` 
 
 The material samples the mask and blends 8 colors with the *trilinear* formula: each output color is weighted by `r` or `1-r`, times `g` or `1-g`, times `b` or `1-b`. Pure corner colors select exactly one slot.
 
-1. Import `name_mask.png`. In the texture settings:
+1. Import `name_mask.png` (or `.tga` / `.tif`). In the texture settings:
    - **sRGB: off**. The mask holds data, not colors, and corners stay exact either way, but off is the correct setting for masks.
    - **Compression: `Masks (no sRGB)`** or **`UserInterface2D (RGBA)`**. Avoid default DXT1/BC1, which can shift colors at region borders.
    - **Filter: `Nearest`** gives crisp borders. With Default/Bilinear, region edges blend slightly, which is usually fine at normal resolutions.
