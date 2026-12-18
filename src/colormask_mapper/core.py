@@ -2,7 +2,7 @@
 
 How this fits in
 ----------------
-``cli.py`` and ``gui.py`` are thin front-ends. Both create a
+``cli.py`` and the ``ui`` package are thin front-ends. Both create a
 :class:`ColorMaskProject`, call its methods, and save the results. Nothing in
 this file knows about terminals or windows, which makes it easy to test.
 
@@ -828,7 +828,7 @@ class ColorMaskProject:
             ValueError: if no groups exist yet (call :meth:`auto_group`).
         """
         if not self.group_slot:
-            raise ValueError("No groups yet.")
+            raise ValueError("No channels yet.")
         rep_lab = palette.srgb_to_lab(np.array(
             [self.representative_rgb(g) for g in range(self.num_groups)], dtype=np.uint8))
         w = self.counts.astype(np.float64)
@@ -980,14 +980,14 @@ class ColorMaskProject:
                 only one color.
         """
         if self.num_groups >= MAX_GROUPS:
-            raise ValueError("All 8 slots are in use: merge two groups first.")
+            raise ValueError("All 8 channels are in use: merge two channels first.")
         members = np.flatnonzero(self.labels == g)
         if len(members) < 2:
-            raise ValueError("This group has only one color; it can't be split.")
+            raise ValueError("This channel has only one color; it can't be split.")
         sub = weighted_kmeans(self.colors_lab[members], self.counts[members], 2,
                               seed=self.settings.seed)
         if sub.max() == 0:
-            raise ValueError("This group's colors are too uniform to split.")
+            raise ValueError("This channel's colors are too uniform to split.")
         new = self.num_groups
         self.labels[members[sub == 1]] = new   # label 1 = the smaller half
         free = [s for s in palette.SLOT_KEYS if s not in self.group_slot]
@@ -1007,7 +1007,7 @@ class ColorMaskProject:
             ValueError: if all 8 slots are already in use.
         """
         if self.num_groups >= MAX_GROUPS:
-            raise ValueError("All 8 slots are in use: merge two groups first.")
+            raise ValueError("All 8 channels are in use: merge two channels first.")
         idx = np.atleast_1d(np.asarray(color_indices, dtype=np.int64))
         old_groups = set(int(v) for v in self.labels[idx])
         new = self.num_groups
@@ -1244,7 +1244,7 @@ class ColorMaskProject:
 
         groups = project["groups"]
         if not groups or len(groups) > MAX_GROUPS:
-            raise ValueError("Project must contain 1-8 groups.")
+            raise ValueError("Project must contain 1-8 channels.")
         ref_rgb, ref_group = [], []
         for g, grp in enumerate(groups):
             for h in grp["colors"]:

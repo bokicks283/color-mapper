@@ -47,6 +47,8 @@ try {
         "--exclude-module", "_pytest",
         "--exclude-module", "pytestqt",
         "--exclude-module", "PyInstaller",
+        # The old tkinter editor is gone; leaving Tk out saves a few MB.
+        "--exclude-module", "tkinter",
         "--specpath", "build",
         "--distpath", $DistPath,    # keep the generated .spec file out of the repo root
         "scripts\exe_entry.py"

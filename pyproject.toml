@@ -60,7 +60,7 @@ colormask-mapper = "colormask_mapper.cli:main"
 [project.gui-scripts]
 # "gui_scripts": same idea, but on Windows the launcher does NOT open a
 # console window, which is what you want for a GUI app.
-colormask-mapper-gui = "colormask_mapper.gui:main"
+colormask-mapper-gui = "colormask_mapper.ui.app:main"
 
 [project.urls]
 Homepage = "https://github.com/bokicks283/colormask-mapper"

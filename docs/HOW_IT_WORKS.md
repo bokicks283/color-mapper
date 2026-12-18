@@ -2,6 +2,8 @@
 
 A guided tour of the ideas and the code. Read it top to bottom once, then use it as a map while reading the source. Every section names the file and function it explains.
 
+> **Channels vs. groups.** The app and its docs say **channel** for "a set of colors that share one mask color". The code says **group** (`labels`, `group_slot`, `merge_groups`...) and so do project files (the `"groups"` key). Renaming the code would gain nothing and break every saved `.cmproj.json`, so the old word stays inside, and *slot* still means one of the 8 mask colors (R, G, B, C, M, Y, W, K).
+
 ---
 
 ## 1. The problem
@@ -210,10 +212,15 @@ The GUI's **undo** saves `snapshot()` (a copy of both arrays) before each edit.
 ## 8. The front-ends
 
 - **`cli.py`**: `argparse` turns the option definitions into parsing, validation and `--help`. `--alpha-threshold` and `--ignore-alpha` are a *mutually exclusive group*. `--detail-balance` sets `Settings.detail_balance`, `--format` sets `Settings.image_format` (`type=str.lower` makes `TGA` work too). After each image the CLI prints the fidelity line. `main(argv)` returns an exit code, and tests call it directly.
-- **`gui.py`**: tkinter. The key ideas are documented at the top of the file: the event loop, Tk variables, `root.after` for thread hand-off, and keeping `PhotoImage` references alive. The GUI holds no copy of the data. Every action calls a project method and then `refresh()` redraws from the project.
-  - The **Detail ↔ Accuracy slider** is a classic `tk.Scale`; `ttk.Scale` has no `resolution` option for snapping to 0.25 steps. It's bound to `<ButtonRelease-1>`, so grouping reruns once when you let go, not on every pixel of movement.
-  - `refresh()` writes `fidelity_text()` into the status bar, so every edit shows what it cost in detail and accuracy.
-- **`__main__.py`**: no arguments → GUI, otherwise → CLI. It also hides the console window when the exe was double-clicked, by checking whether we're the only process attached to the console.
+- **`ui/`**: the editor, built with **Qt** (PySide6). The window holds no copy of the data: every action calls a project method, then `MainWindow.refresh()` redraws from the project.
+  - **`theme.py`**: the colors (`Palette`, light and dark) and sizes (`Metrics`, scaled by the UI-size and text-size preferences) become one **Qt stylesheet** (QSS, CSS-like). Widgets carry *dynamic properties* such as `pill="dark"` or `card="selected"`, and the stylesheet styles them by property. Changing a property needs `widgets.restyle()` so Qt re-reads the rules.
+  - **`widgets.py`**: the reusable pieces: pills, `Stepper`, `LabeledSlider`, round `ColorDot`s, the enlarged `SwatchPreview`, the sideways-scrolling `SwatchTray`, and `FlowLayout`, which wraps the option pills onto a new line when a view is narrow.
+  - **`viewport.py`**: each view is a `QGraphicsView` on a scene holding the image as a pixmap item (nearest-neighbor, so texels stay crisp when zoomed). Zooming is just the view's scale. `ViewSync` copies zoom and centre from whichever view moved to the others, so split views always show the same area.
+  - **`channel_panel.py`**: one row per channel. The panel never edits the project itself; it emits *request signals* (`mergeRequested`, `moveColorRequested`...) and the main window performs them, so undo and refreshing live in one place.
+  - **`workers.py`**: opening, Auto Assign, export and drawing run on a thread pool (`JobRunner`). Qt widgets may only be touched on the main thread, so results come back through **signals**, which Qt delivers on the main thread. A render gets *copies* of the small arrays it needs, so you can keep editing while it runs; a render that's out of date when it finishes is thrown away and redone.
+  - **`preferences.py`**: settings are stored with `QSettings` (the registry on Windows) and applied live.
+  - The **Detail slider** reruns Auto Assign once when you let go, not on every pixel of movement. The status line shows `fidelity_text()`, so every edit shows what it cost in detail and accuracy.
+- **`__main__.py`**: no arguments → editor, otherwise → CLI. The exe is built *windowed* (no console). When it's started from a terminal with arguments, it finds that terminal by walking up its parent processes (the one-file exe runs Python under a small launcher process) and attaches to it with `AttachConsole`, so the CLI output still shows up.
 
 ---
 
@@ -222,7 +229,7 @@ The GUI's **undo** saves `snapshot()` (a copy of both arrays) before each edit.
 - **`pyproject.toml`**: the package metadata. `dependencies` = runtime only; the `[dev]` extra = pytest + PyInstaller. `project.scripts` / `gui-scripts` create the `colormask-mapper` commands on `pip install`.
 - **`environment.yml`**: the conda dev env. numpy is pinned to **OpenBLAS** instead of Intel MKL. MKL makes the exe ~600 MB bigger, and its DLLs fail to load unless the env is activated.
 - **`scripts/_conda.ps1`**: finds conda and does the PATH part of `conda activate` (`Enable-EnvPath`). Without it, PyInstaller can't find conda's DLLs (`<env>\Library\bin`) and the exe fails with *"DLL load failed"*.
-- **`scripts/build_exe.ps1`**: a PyInstaller one-file console build. It explicitly excludes dev modules.
+- **`scripts/build_exe.ps1`**: a PyInstaller one-file **windowed** build. It bundles the fonts (`--add-data`) and excludes dev modules and tkinter.
 - **`updater.py` + `scripts/release.ps1`**: releases are GitHub Releases tagged `vX.Y.Z`. The app fetches `api.github.com/repos/<repo>/releases/latest` in a background thread and compares versions as **tuples** (`(1,10,0) > (1,9,9)`, unlike strings). If a newer version exists, it offers the download page.
 
 ---
@@ -236,6 +243,7 @@ The GUI's **undo** saves `snapshot()` (a copy of both arrays) before each edit.
   - A small helper (`old_kmeans_grouping`) reproduces the 0.1 algorithm, so tests can show that the new one keeps more detail.
   - It also checks the touch counts, the >256-color pre-reduce path, the fidelity numbers, and that old projects still load.
 - `test_image_io.py` covers loading every image mode (16-bit, float, palette transparency...), images over Pillow's size limit, 1×1 and fully transparent images, and every export type round-tripping exactly. It also forces the memory-saving paths on small images (with `monkeypatch`, which swaps a module constant for one test) and checks that they give *exactly* the same groups and numbers as the simple paths.
+- `test_ui_shell.py` and `test_ui_editor.py` drive the real Qt window with **pytest-qt** (the `qtbot` fixture). `conftest.py` sets `QT_QPA_PLATFORM=offscreen`, so no window appears. Jobs run on threads, so tests wait with `qtbot.waitUntil(...)` instead of checking right away.
 - `updater.check_for_update(fetch=...)` takes the download function as a parameter. Tests pass a fake one, so they never touch the network. This technique is called *dependency injection*.
 
 Run them with `pytest`, or `pytest -v` to list each test.

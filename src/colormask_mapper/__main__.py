@@ -111,9 +111,8 @@ def main() -> int:
         _attach_parent_console()
         from .cli import main as cli_main
         return cli_main()
-    from .gui import main as gui_main
-    gui_main()
-    return 0
+    from .ui.app import main as gui_main      # the Qt editor
+    return gui_main()
 
 
 if __name__ == "__main__":

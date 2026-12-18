@@ -31,6 +31,20 @@ def test_cli_single_file(texture, tmp_path, capsys):
     assert set(rep["fidelity"]) == {"mean_delta_e", "p95_delta_e", "edges_kept", "contrast_kept"}
 
 
+@pytest.mark.parametrize("flag", ["--channels", "--groups"])   # --groups: old name, still works
+def test_cli_channels_flag(texture, tmp_path, capsys, flag):
+    out = tmp_path / "out"
+    assert cli.main([str(texture), "-o", str(out), flag, "3"]) == 0
+    assert "3 channels, auto-assigned" in capsys.readouterr().out
+
+
+def test_cli_help_says_channels(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    text = capsys.readouterr().out
+    assert "--channels" in text and "--groups" not in text
+
+
 def test_cli_detail_balance_is_saved(texture, tmp_path):
     out = tmp_path / "out"
     assert cli.main([str(texture), "-o", str(out), "--detail-balance", "2.5"]) == 0
