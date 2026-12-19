@@ -18,7 +18,7 @@ don't snap.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRectF, Qt
+from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import (QDialog, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSizeGrip, QVBoxLayout, QWidget)
@@ -202,37 +202,80 @@ def form_grid(rows: list[tuple[str, QWidget | QHBoxLayout]]) -> QGridLayout:
     return grid
 
 
-class ExportDialog(AppDialog):
-    """Folder, file type, and the optional extras for File > Export."""
+# What can be exported: name -> (text, tooltip, the argument of ColorMaskProject.export).
+EXPORT_FILES: dict[str, tuple[str, str, str]] = {
+    "mask": ("Color map", "The mask to import into Unreal", "save_mask"),
+    "reconstruction": ("Reconstruction", "A picture of the final look", "save_reconstruction"),
+    "colors_txt": ("Color list (.txt)", "The hex code of every channel, to read and paste",
+                   "save_text"),
+    "colors_json": ("Color data (.json)", "Everything about the channels, for scripts", "save_json"),
+}
 
-    def __init__(self, folder: str, fmt: str, parent: QWidget | None = None):
+
+class ExportDialog(AppDialog):
+    """Folder, file type, and which files to write."""
+
+    copyRequested = Signal()             # "Copy all hex codes"
+
+    def __init__(self, folder: str, fmt: str, files: set[str], parent: QWidget | None = None):
         super().__init__("Export", parent)
+        m = theme.current()[1]
         self.folder = QLineEdit(folder)
         browse = W.pill("Browse...")
         browse.setAutoDefault(False)
         browse.clicked.connect(self._browse)
         row = QHBoxLayout()
-        row.setSpacing(theme.current()[1].px(10))
+        row.setSpacing(m.px(10))
         row.addWidget(self.folder, 1)
         row.addWidget(browse)
+        self.toggles = {name: W.Toggle(text, name in files, tip)
+                        for name, (text, tip, _arg) in EXPORT_FILES.items()}
         self.fmt = W.PillSelect([f.upper() for f in IMAGE_FORMATS], fmt.upper())
         self.fmt.setAutoDefault(False)
         self.fmt.setToolTip("All types are lossless. JPG isn't offered: it blurs the hard "
                             "edges between channels into colors the material reads wrong.")
         self.rle = W.Toggle("Compress TGA (RLE, still lossless)")
-        self.recon = W.Toggle("Also save the reconstruction preview", checked=True)
-        self.fmt.currentTextChanged.connect(lambda t: self.rle.setEnabled(t == "TGA"))
-        self.rle.setEnabled(fmt == "tga")
-        self.body.addLayout(form_grid([("Folder", row), ("Image type", self.fmt),
-                                       ("", self.rle), ("", self.recon)]))
-        self.add_buttons("Export")
-        self.resize(theme.current()[1].px(600), self.sizeHint().height())
+        rows: list[tuple[str, QWidget | QHBoxLayout]] = [("Folder", row)]
+        rows += [("" if i else "Files", t) for i, t in enumerate(self.toggles.values())]
+        self.body.addLayout(form_grid([*rows, ("Image type", self.fmt), ("", self.rle)]))
+        copy = W.pill("Copy all hex codes", tooltip="Copies a list of every channel and its color")
+        copy.setAutoDefault(False)
+        copy.clicked.connect(self._copy)
+        self._copy_button = copy
+        self.footer.addWidget(copy)
+        self.ok = self.add_buttons("Export")
+        for signal in (*(t.toggled for t in self.toggles.values()), self.folder.textChanged,
+                       self.fmt.currentTextChanged):
+            signal.connect(lambda _v: self._sync())
+        self._sync()
+        self.resize(m.px(600), self.sizeHint().height())
+
+    def _sync(self) -> None:
+        """Only offer what makes sense for what's ticked."""
+        files = self.files()
+        images = bool(files & {"mask", "reconstruction"})
+        self.fmt.setEnabled(images)
+        self.rle.setEnabled(images and self.fmt.currentText() == "TGA")
+        self.ok.setEnabled(bool(files) and bool(self.folder.text().strip()))
+
+    def _copy(self) -> None:
+        self.copyRequested.emit()
+        self._copy_button.setText("Copied")
+        QTimer.singleShot(1500, self._copy_button, lambda: self._copy_button.setText("Copy all hex codes"))
 
     def _browse(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Export to folder", self.folder.text())
         if path:
             self.folder.setText(path)
 
-    def values(self) -> tuple[str, str, bool, bool]:
-        return (self.folder.text().strip(), self.fmt.currentText().lower(),
-                self.rle.isChecked(), self.recon.isChecked())
+    def files(self) -> set[str]:
+        return {name for name, t in self.toggles.items() if t.isChecked()}
+
+    def options(self) -> dict:
+        """As keyword arguments of ``ColorMaskProject.export``."""
+        files = self.files()
+        chosen = {arg: name in files for name, (_text, _tip, arg) in EXPORT_FILES.items()}
+        return {"out_dir": self.folder.text().strip(),
+                "image_format": self.fmt.currentText().lower(),
+                "tga_rle": self.rle.isEnabled() and self.rle.isChecked(),
+                "save_project": False, **chosen}

@@ -203,7 +203,7 @@ def test_dropdown_keeps_and_reports_its_choice(qtbot):
 def test_every_dialog_uses_our_frame(window, prefs, qtbot):
     from colormask_mapper.ui.dialogs import AppDialog, ExportDialog, MessageDialog
     from colormask_mapper.ui.preferences import PreferencesDialog
-    for dlg in (ExportDialog("x", "png", window), MessageDialog("Hi", "Text", ["OK"], window),
+    for dlg in (ExportDialog("x", "png", {"mask"}, window), MessageDialog("Hi", "Text", ["OK"], window),
                 PreferencesDialog(prefs, window.apply_preferences, window)):
         assert isinstance(dlg, AppDialog)
         dlg.show()

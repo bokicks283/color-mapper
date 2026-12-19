@@ -19,7 +19,7 @@ import numpy as np
 from PySide6.QtGui import QImage
 
 from .. import palette
-from ..core import ColorMaskProject
+from ..core import ColorMaskProject, Settings
 from .viewport import array_to_qimage
 
 DIM = 175       # how dark unselected pixels get (0-255)
@@ -38,16 +38,18 @@ class RenderInput:
 
 
 def render_input(p: ColorMaskProject, views: tuple[str, ...],
-                 colors: dict[int, palette.RGB] | None = None) -> RenderInput:
-    """Collect what :func:`render_views` needs. ``colors`` replaces channels'
-    output colors without changing the project (live previews)."""
-    s = p.settings
+                 colors: dict[int, palette.RGB] | None = None,
+                 settings: Settings | None = None) -> RenderInput:
+    """Collect what :func:`render_views` needs. ``colors`` (channel -> output
+    color) and ``settings`` (for the alpha edits) replace the project's own
+    without changing it: that's how live previews work."""
+    s = settings or p.settings
     table = (np.full(256, 255, np.uint8) if s.ignore_alpha else
              s.alpha_table() if s.alpha_edited else None)
     out = [(colors or {}).get(g) or p.output_rgb(g) for g in range(p.num_groups)]
     return RenderInput(
         rgba=p.rgba, inverse=p.inverse, labels=p.labels.copy(),
-        mask_lut=np.array([palette.SLOT_RGB[s] for s in p.group_slot], dtype=np.uint8),
+        mask_lut=np.array([palette.SLOT_RGB[k] for k in p.group_slot], dtype=np.uint8),
         recon_lut=np.array(out, dtype=np.uint8), alpha_table=table, views=views)
 
 

@@ -46,14 +46,15 @@ from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import (QAction, QCloseEvent, QGuiApplication, QImage, QKeySequence, QPixmap,
                            QResizeEvent, QShowEvent)
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMenu,
-                               QPushButton, QSpinBox, QToolButton, QVBoxLayout, QWidget)
+                               QPushButton, QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, palette, updater
-from ..core import MAX_GROUPS, ColorMaskProject, Settings, Snapshot
+from ..core import MAX_GROUPS, PROJECT_SUFFIX, ColorMaskProject, Settings, Snapshot
 from . import theme
 from . import widgets as W
 from .channel_panel import ChannelPanel, move_menu
 from .color_list import ColorListDialog
+from .color_tools import AlphaPanel, ColorPicker, ColorShiftDialog
 from .dialogs import ExportDialog, choose, inform
 from .preferences import Prefs, PreferencesDialog
 from .render import render_input, render_overlay, render_views
@@ -65,6 +66,7 @@ from .viewport import ViewportArea
 from .workers import JobRunner
 
 IMAGE_FILTER = "Images (*.png *.tga *.jpg *.jpeg *.bmp *.tif *.tiff *.webp);;All files (*.*)"
+PROJECT_FILTER = f"ColorMask projects (*{PROJECT_SUFFIX});;All files (*.*)"
 TABS = ("Original", "Color Map", "Reconstruction")
 UNDO_LIMIT = 50
 
@@ -100,6 +102,12 @@ class MainWindow(QMainWindow):
         self.redo_stack: list[Snapshot] = []
         self.fidelity = ""             # the "detail kept" text ("" = being worked out)
         self.color_list: ColorListDialog | None = None
+        self.color_shift: ColorShiftDialog | None = None
+        # Shown in the views, but not (yet) part of the project:
+        self.preview_colors: dict[int, palette.RGB] = {}     # channel -> output color
+        self._preview_settings: Settings | None = None       # alpha being dragged
+        self.project_path: Path | None = None
+        self._saved: Snapshot | None = None                  # the state last saved or opened
         self.update_info: updater.UpdateInfo | None = None
         self.jobs = JobRunner(self)
         self.renders = JobRunner(self)
@@ -165,7 +173,11 @@ class MainWindow(QMainWindow):
         file_menu, edit_menu, help_menu = (W.RoundMenu(self) for _ in range(3))
         self.act_open = self._action(file_menu, "Import image...", self.open_image_dialog, "Ctrl+O")
         self.act_load = self._action(file_menu, "Load project...", self.load_project_dialog)
-        self.act_export = self._action(file_menu, "Export...", self.export_dialog, "Ctrl+S")
+        self.act_save = self._action(file_menu, "Save project", self.save_project, "Ctrl+S")
+        self.act_save_as = self._action(file_menu, "Save project as...", self.save_project_as,
+                                        "Ctrl+Shift+S")
+        file_menu.addSeparator()
+        self.act_export = self._action(file_menu, "Export...", self.export_dialog, "Ctrl+E")
         file_menu.addSeparator()
         self._action(file_menu, "Preferences...", self.preferences_dialog, "Ctrl+,")
         file_menu.addSeparator()
@@ -305,17 +317,15 @@ class MainWindow(QMainWindow):
             self.ignore_alpha_buttons.append(b)
             return b
 
-        # Original: Ignore Alpha, alpha cutoff.
+        # Original: Ignore Alpha, Alpha (a panel).
         panes["Original"].add_option(ignore_alpha_pill())
-        self.alpha_group = W.PillGroup("Alpha cutoff:")
-        self.alpha_spin = QSpinBox()
-        self.alpha_spin.setRange(0, 255)
-        self.alpha_spin.setValue(8)
-        self.alpha_spin.setToolTip("Pixels with alpha below this are treated as transparent: "
-                                   "ignored when assigning, and their alpha is kept in the mask")
-        self.alpha_spin.editingFinished.connect(self._on_alpha_cutoff)
-        self.alpha_group.row.addWidget(self.alpha_spin)
-        panes["Original"].add_option(self.alpha_group)
+        self.alpha_pill = W.pill("Alpha", tooltip="Strength, contrast, invert and cutoff of the "
+                                                  "image's transparency")
+        self.alpha_pill.clicked.connect(self.show_alpha_panel)
+        panes["Original"].add_option(self.alpha_pill)
+        self.alpha_panel = AlphaPanel(self)
+        self.alpha_panel.moved.connect(self._preview_alpha)
+        self.alpha_panel.committed.connect(self._commit_alpha)
 
         # Color Map: Channels stepper, Detail slider, Auto Assign, Ignore Alpha.
         self.k_stepper = W.Stepper("Channels:", 1, MAX_GROUPS, 8,
@@ -331,8 +341,19 @@ class MainWindow(QMainWindow):
         for w in (self.k_stepper, self.detail, auto, ignore_alpha_pill()):
             panes["Color Map"].add_option(w)
 
-        self.option_widgets: list[QWidget] = [self.alpha_group, self.k_stepper, self.detail, auto,
-                                              *self.ignore_alpha_buttons]
+        # Reconstruction: Color Shift, Reset colors.
+        shift = W.pill("Color Shift", tooltip="Tint, hue, saturation and brightness for one, "
+                                              "several or all channels")
+        shift.clicked.connect(self.show_color_shift)
+        self.reset_pill = W.pill("Reset colors", tooltip="Back to the original color, for the "
+                                                         "selected channels or for all")
+        self.reset_pill.clicked.connect(
+            lambda: self.project and self.reset_colors(self._shift_targets()))
+        for w in (shift, self.reset_pill):
+            panes["Reconstruction"].add_option(w)
+
+        self.option_widgets: list[QWidget] = [self.k_stepper, self.detail, auto, shift,
+                                              self.alpha_panel, *self.ignore_alpha_buttons]
 
         for name, pane in panes.items():
             pane.view.pixelClicked.connect(
@@ -357,7 +378,7 @@ class MainWindow(QMainWindow):
         c.moveColorsRequested.connect(self._move_colors)
         c.seeAllRequested.connect(self.show_color_list)
         c.hexClicked.connect(self._on_hex_clicked)
-        c.resetColorRequested.connect(self._reset_color)
+        c.resetColorRequested.connect(lambda g: self.reset_colors([g]))
 
     # --------------------------------------------------------- preferences --
 
@@ -379,7 +400,8 @@ class MainWindow(QMainWindow):
         self.sidebar.apply_theme()
         self.sidebar_corners.set_look(pal.window, m)
         self.viewport.apply_metrics(m, pal)
-        for g in (self.alpha_group, self.k_stepper, self.detail):
+        self.alpha_panel.apply_theme()
+        for g in (self.k_stepper, self.detail):
             g.set_margins(m)
         self.title_bar.apply_theme(m, pal)
         self.toolbar.apply_theme()
@@ -389,6 +411,8 @@ class MainWindow(QMainWindow):
         if self.color_list is not None:
             self.color_list.apply_theme()
             self.color_list.sort.refresh()
+        if self.color_shift is not None:
+            self.color_shift.apply_theme()
         W.restyle(self)
 
     def preferences_dialog(self) -> None:
@@ -461,6 +485,11 @@ class MainWindow(QMainWindow):
                              self.toolbar.export_button),
                             (idle and bool(self.undo_stack), self.act_undo, self.toolbar.undo_button),
                             (idle and bool(self.redo_stack), self.act_redo, self.toolbar.redo_button),
+                            (idle and has, self.act_save, self.act_save_as),
+                            (idle and has and not self.project.settings.ignore_alpha
+                             if self.project else False, self.alpha_pill),
+                            (idle and has and any(self.project.output_colors)
+                             if self.project else False, self.reset_pill),
                             (has, self.act_fit, self.toolbar.fit_button,
                              self.toolbar.similar_button, self.toolbar.box_button)):
             for thing in things:
@@ -487,10 +516,8 @@ class MainWindow(QMainWindow):
                 b.blockSignals(True)
                 b.setChecked(s.ignore_alpha)
                 b.blockSignals(False)
-            self.alpha_spin.blockSignals(True)
-            self.alpha_spin.setValue(s.alpha_threshold)
-            self.alpha_spin.blockSignals(False)
-            self.alpha_group.setVisible(not s.ignore_alpha)
+            self.alpha_panel.show_settings(s)
+            self.alpha_pill.setText("Alpha (edited)" if s.alpha_edited else "Alpha")
             self.k_stepper.setValue(s.k)
             self.detail.setValue(s.detail_balance)
         for pane in self.viewport.panes.values():
@@ -500,7 +527,8 @@ class MainWindow(QMainWindow):
         self._update_fidelity()
         if self.color_list is not None and self.color_list.isVisible() and p is not None:
             self.color_list.show_channel(p, self.color_list.channel, self.selection)
-        self._selection_changed()
+        self.preview_colors = {}                 # an edit may have renumbered the channels...
+        self._selection_changed()                # ...this previews an open Color Shift again
         self.request_render()
 
     # ---------------------------------------------------------- rendering --
@@ -522,7 +550,7 @@ class MainWindow(QMainWindow):
         if self.renders.busy or not views:
             return
         self._stale.difference_update(views)
-        inp = render_input(p, views)
+        inp = render_input(p, views, self.preview_colors, self._preview_settings)
         self.renders.run(lambda: render_views(inp), lambda result: self._show_render(p, result),
                          self._job_failed("Drawing the image"), "Drawing...")
 
@@ -542,12 +570,13 @@ class MainWindow(QMainWindow):
     def _update_overlay(self) -> None:
         """Darken everything that isn't selected (latest request wins)."""
         p = self.project
-        if p is None or not self.selection:
+        dim = p is not None and bool(self.selection) and not self._shift_open()
+        if not dim:                              # (with Color Shift open you judge the real colors)
             for pane in self.viewport.panes.values():
                 pane.view.set_overlay(None)
         if self.overlays.busy:
             self._overlay_again = True           # once more when this one ends
-        elif p is not None and self.selection:
+        elif p is not None and dim:
             lit = self.selection.lit(p.labels)
             self.overlays.run(lambda: render_overlay(p.inverse, lit, p.width, p.height),
                               self._show_overlay, self._job_failed("Drawing the selection"))
@@ -592,7 +621,7 @@ class MainWindow(QMainWindow):
 
     def open_image_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Import image", self._start_dir(), IMAGE_FILTER)
-        if path:
+        if path and self.may_discard():
             self.open_image(path)
 
     def open_image(self, path: str | Path) -> None:
@@ -600,7 +629,7 @@ class MainWindow(QMainWindow):
         settings = Settings(image_format=self.prefs.export_format)
         if self.project is not None:          # keep the user's alpha/channel choices
             s = self.project.settings
-            settings = Settings(k=s.k, alpha_threshold=s.alpha_threshold,
+            settings = Settings(k=s.k, alpha_threshold=s.alpha_threshold,    # (not the alpha edits)
                                 ignore_alpha=s.ignore_alpha, detail_balance=s.detail_balance,
                                 image_format=s.image_format)
 
@@ -614,6 +643,8 @@ class MainWindow(QMainWindow):
             self.selection.clear()
             self._similar = None
             self.undo_stack, self.redo_stack = [], []
+            self.close_color_shift()
+            self.project_path, self._saved = None, project.snapshot()
             if self.color_list is not None:
                 self.color_list.hide()
             self.prefs.last_dir = str(Path(path).parent)
@@ -629,7 +660,7 @@ class MainWindow(QMainWindow):
             inform(self, APP_NAME, "Import the image first, then load its project.")
             return
         path, _ = QFileDialog.getOpenFileName(self, "Load project", self._start_dir(),
-                                              "ColorMask projects (*.cmproj.json);;All files (*.*)")
+                                              PROJECT_FILTER)
         if not path:
             return
         self.load_project(path)
@@ -647,6 +678,7 @@ class MainWindow(QMainWindow):
 
         def loaded(missing: int) -> None:
             self.selection.clear()
+            self.project_path, self._saved = Path(path), p.snapshot()
             # After the window has redrawn, which sets its own status text.
             QTimer.singleShot(0, lambda: self.set_status(
                 f"Project applied. {missing:,} colors not in the project were "
@@ -656,24 +688,88 @@ class MainWindow(QMainWindow):
 
     def export_dialog(self) -> None:
         p = self.project
+        if p is None or self.jobs.busy:
+            return
+        self._apply_open_shift()                 # export what the preview shows
+        dlg = ExportDialog(self._start_dir(), p.settings.image_format, self.prefs.export_files, self)
+        dlg.copyRequested.connect(self.copy_all_hex)
+        if dlg.exec() == ExportDialog.DialogCode.Accepted:
+            self.prefs.export_files = dlg.files()
+            self.export(dlg.options())
+        dlg.deleteLater()
+
+    def export(self, options: dict) -> None:
+        """Write the files in the background (see ``ColorMaskProject.export``)."""
+        if (p := self.project) is not None:
+            self.jobs.run(lambda: p.export(**options),
+                          lambda paths: self.set_status(
+                              f"Exported to {options['out_dir']}: "
+                              + ", ".join(path.name for path in paths.values())),
+                          self._job_failed("Export"), "Exporting...")
+
+    def copy_all_hex(self) -> None:
+        p = self.project
         if p is None:
             return
-        dlg = ExportDialog(self._start_dir(), p.settings.image_format, self)
-        if dlg.exec() != ExportDialog.DialogCode.Accepted:
-            return
-        folder, fmt, rle, recon = dlg.values()
-        if not folder:
-            return
-        self.jobs.run(
-            lambda: p.export(folder, save_project=True, save_reconstruction=recon,
-                             image_format=fmt, tga_rle=rle),
-            lambda paths: self._exported(folder, paths),
-            self._job_failed("Export"), "Exporting...")
+        by_slot = {slot: g for g, slot in enumerate(p.group_slot)}
+        lines = [f"{palette.SLOT_PARAM[slot]}\t{palette.rgb_to_hex(p.output_rgb(by_slot[slot]))}"
+                 for slot in palette.SLOT_KEYS if slot in by_slot]
+        QGuiApplication.clipboard().setText("\n".join(lines))
+        self.set_status(f"Copied {len(lines)} hex codes to the clipboard.")
 
-    def _exported(self, folder: str, paths: dict) -> None:
-        names = ", ".join(p.name for p in paths.values())
-        self.set_status(f"Exported to {folder}: {names}.   Paste the hex values from "
-                        f"{paths['colors_txt'].name} into the material.")
+    # ------------------------------------------------------- project files --
+
+    def is_unsaved(self) -> bool:
+        """Are there edits that only exist in this window? (Comparing with the
+        last saved state means undoing everything counts as saved again.)"""
+        if self.project is None or self._saved is None:
+            return False
+        now, saved = self.project.snapshot(), self._saved
+        return not (np.array_equal(now.labels, saved.labels)
+                    and now.group_slot == saved.group_slot
+                    and now.output_colors == saved.output_colors
+                    # the export file type isn't an edit
+                    and replace(now.settings, image_format="png")
+                    == replace(saved.settings, image_format="png"))
+
+    def save_project(self) -> bool:
+        """Save to the file used last, or ask for one. False if cancelled."""
+        return self._write_project(self.project_path) if self.project_path else self.save_project_as()
+
+    def save_project_as(self) -> bool:
+        p = self.project
+        if p is None:
+            return False
+        start = self.project_path or \
+            Path(self._start_dir()) / ((p.source_path.stem if p.source_path else "image") + PROJECT_SUFFIX)
+        name, _ = QFileDialog.getSaveFileName(self, "Save project", str(start), PROJECT_FILTER)
+        if not name:
+            return False
+        if not name.endswith(".json"):
+            name += PROJECT_SUFFIX
+        return self._write_project(Path(name))
+
+    def _write_project(self, path: Path) -> bool:
+        p = self.project
+        if p is None or self.jobs.busy:
+            return False
+        self._apply_open_shift()
+        try:
+            p.save_project(path)
+        except OSError as exc:
+            inform(self, APP_NAME, f"Could not save the project:\n{exc}")
+            return False
+        self.project_path, self._saved = path, p.snapshot()
+        self.set_status(f"Saved {path}")
+        return True
+
+    def may_discard(self) -> bool:
+        """Before the current work goes away: offer to save it. False = stay."""
+        if not self.is_unsaved():
+            return True
+        answer = choose(self, "Unsaved changes", "Save your changes to this project first?",
+                        ["Cancel", "Don't save", "Save"])
+        return answer == "Don't save" or (answer == "Save" and self.save_project())
 
     # -------------------------------------------------------------- edits --
 
@@ -786,12 +882,6 @@ class MainWindow(QMainWindow):
         if (p := self.project) is not None:
             self._change(lambda: p.set_alpha_options(ignore_alpha=on), background=self._is_big())
 
-    def _on_alpha_cutoff(self) -> None:
-        p, cutoff = self.project, self.alpha_spin.value()
-        if p is not None and p.settings.alpha_threshold != cutoff:
-            self._change(lambda: p.set_alpha_options(alpha_threshold=cutoff),
-                         background=self._is_big())
-
     # ---------------------------------------------------------- selection --
 
     def _selection_changed(self, reveal: int | None = None) -> None:
@@ -807,6 +897,9 @@ class MainWindow(QMainWindow):
             share = p.counts[self.selection.lit(p.labels)].sum() / max(1, p.total_counted)
             text = f"{self.selection.describe()}, {share:.1%} of pixels"
         self.viewport.show_selection(text, can_merge=len(self.selection.channels) > 1)
+        if p is not None and self._shift_open() and self.color_shift is not None:
+            self.color_shift.show_channels(p, self._shift_targets())
+            self._update_shift()
         self._update_overlay()
         self.set_status(self._status_text())
 
@@ -850,7 +943,7 @@ class MainWindow(QMainWindow):
             before = Selection(list(self.selection.channels), set(self.selection.colors))
             self._similar = (before, ci, add)
             self._pick_similar()
-        elif view == "Original":
+        elif view == "Original" and not self._shift_open():
             self._similar = None
             self.selection.click_colors(p.labels, [ci], add=add)
         else:
@@ -930,11 +1023,137 @@ class MainWindow(QMainWindow):
             self.edit_channel_color(g)
 
     def edit_channel_color(self, g: int) -> None:
-        """Pick a new output color for a channel (implemented with color editing)."""
-        self.set_status("Shift+click a color to copy its hex.")
+        """Open the color picker for a channel, with a live preview."""
+        p = self.project
+        if p is None or self.jobs.busy:
+            return
+        self.close_color_shift()                 # two previews at once would fight
+        picker = ColorPicker(f"{palette.SLOT_NAMES[p.group_slot[g]]} channel color",
+                             p.output_rgb(g), p.representative_rgb(g), self)
+        picker.changed.connect(lambda rgb: self._preview_colors({g: rgb}))
+        picked = picker.exec() == ColorPicker.DialogCode.Accepted
+        rgb = picker.color()
+        picker.deleteLater()
+        self._preview_colors({})
+        if picked and rgb != p.output_rgb(g):
+            self._change(lambda: p.set_output_color(g, None if rgb == p.representative_rgb(g) else rgb))
 
-    def _reset_color(self, g: int) -> None:
-        pass
+    def _preview_colors(self, colors: dict[int, palette.RGB]) -> None:
+        """Show other output colors without changing the project ({} = stop)."""
+        p = self.project
+        if p is None or colors == self.preview_colors:
+            return
+        self.preview_colors = colors
+        for g in range(p.num_groups):
+            self.channels.show_output_color(g, colors.get(g) or p.output_rgb(g),
+                                            g in colors or p.is_color_edited(g))
+        self.request_render(("Reconstruction",))
+
+    def reset_colors(self, groups: list[int]) -> None:
+        """Give channels their original color back."""
+        p = self.project
+        if p is None:
+            return
+        edited = [g for g in groups if p.is_color_edited(g)]
+        if not edited:
+            self.set_status("Nothing to reset: the original color is in use.")
+            return
+
+        def edit() -> None:
+            for g in edited:
+                p.set_output_color(g, None)
+        self._change(edit)
+
+    def _shift_open(self) -> bool:
+        return self.color_shift is not None and self.color_shift.isVisible()
+
+    def _shift_targets(self) -> list[int]:
+        """The channels Color Shift works on: the selected ones, or all."""
+        assert self.project is not None
+        return self.selection.channels or list(range(self.project.num_groups))
+
+    def show_color_shift(self) -> None:
+        if self.project is None:
+            return
+        d = self.color_shift
+        if d is None:
+            d = self.color_shift = ColorShiftDialog(self)
+            d.changed.connect(self._update_shift)
+            d.channelToggled.connect(self._toggle_shift_channel)
+            d.allClicked.connect(self.clear_selection)
+            d.accepted.connect(self._apply_shift)
+            d.rejected.connect(self._drop_shift)
+        self.selection.colors.clear()            # it works on channels only
+        d.reset()
+        d.show()
+        # Beside the picture rather than on top of it.
+        corner = self.mapToGlobal(self.rect().bottomRight())
+        d.move(corner.x() - d.width() - 30, corner.y() - d.height() - 60)
+        self._selection_changed()
+
+    def close_color_shift(self) -> None:
+        if self.color_shift is not None and self.color_shift.isVisible():
+            self.color_shift.reject()
+
+    def _toggle_shift_channel(self, g: int) -> None:
+        if not self.selection.channels and self.project is not None:
+            self.selection.channels = list(range(self.project.num_groups))      # "all", spelled out
+        self.selection.click_channel(g, add=True)
+        self._selection_changed()
+
+    def _update_shift(self) -> None:
+        """Preview the shift on the chosen channels, always starting from
+        their applied colors, so moving a slider back and forth adds up to nothing."""
+        p, d = self.project, self.color_shift
+        if p is None or d is None or not d.isVisible():
+            return
+        shift, targets = d.shift(), self._shift_targets()
+        self._preview_colors({g: rgb for g in targets
+                              if (rgb := shift.apply(p.output_rgb(g))) != p.output_rgb(g)})
+
+    def _apply_shift(self) -> None:
+        p, colors = self.project, self.preview_colors
+        self._drop_shift()
+        if p is None or not colors:
+            return
+
+        def edit() -> None:
+            for g, rgb in colors.items():
+                p.set_output_color(g, rgb)
+        self._change(edit)
+
+    def _drop_shift(self) -> None:
+        self._preview_colors({})
+        self._update_overlay()                   # the dimming comes back
+
+    def _apply_open_shift(self) -> None:
+        if self.color_shift is not None and self.color_shift.isVisible():
+            self.color_shift.accept()
+
+    # ------------------------------------------------------------- alpha --
+
+    def show_alpha_panel(self) -> None:
+        pill = self.alpha_pill
+        self.alpha_panel.adjustSize()
+        self.alpha_panel.move(pill.mapToGlobal(QPoint(0, pill.height() + 6)))
+        self.alpha_panel.show()
+
+    def _preview_alpha(self) -> None:
+        if (p := self.project) is not None:
+            v = self.alpha_panel.values()
+            self._preview_settings = replace(p.settings, alpha_strength=v["strength"],
+                                             alpha_contrast=v["contrast"], alpha_invert=v["invert"])
+            self.request_render()
+
+    def _commit_alpha(self) -> None:
+        p, v = self.project, self.alpha_panel.values()
+        self._preview_settings = None
+        if p is None:
+            return
+        s = p.settings
+        if (s.alpha_strength, s.alpha_contrast, s.alpha_invert, s.alpha_threshold) != \
+                (v["strength"], v["contrast"], v["invert"], v["alpha_threshold"]):
+            self._change(lambda: p.set_alpha_options(**v), background=self._is_big())
 
     # ------------------------------------------------------------- help ----
 
@@ -989,7 +1208,13 @@ class MainWindow(QMainWindow):
             webbrowser.open(self.update_info.url)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if not self.may_discard():
+            event.ignore()
+            return
         self.channels.preview.hide()
+        for window in (self.color_list, self.color_shift):
+            if window is not None:
+                window.close()
         self.jobs.wait(30_000)                # let a running export finish writing
         super().closeEvent(event)
 
@@ -1003,7 +1228,8 @@ HELP_TEXT = """\
    - Hover a color swatch to see it bigger, click it to highlight its pixels,
      right-click it to move it to another channel.
    - Click a channel's letter badge to change which mask color it uses.
-   - Shift+click the hex card to copy the hex code.
+   - Click the hex card to change the channel's color, Shift+click it to copy
+     the hex code, right-click it to reset.
 
 3. The tabs at the top right show the Original, the Color Map (the mask) and
    the Reconstruction (the final look). Turn on several to compare them side
@@ -1011,8 +1237,11 @@ HELP_TEXT = """\
    other views to select its channel. Shift+click selects several. Click it
    again, beside the image, or press Esc to deselect.
 
-4. File > Export (Ctrl+S). Import the _mask image into Unreal and paste each
-   hex from _colors.txt into its material parameter.
+4. File > Export (Ctrl+E). Import the _mask image into Unreal and paste each
+   channel's hex into its material parameter.
+
+5. File > Save project (Ctrl+S) keeps your channels and colors. To continue
+   later, import the same image and use File > Load project.
 
 Viewport: mouse wheel zooms, middle-drag or Shift+drag pans, F fits.
 Ctrl+Z undoes, Ctrl+Y redoes."""

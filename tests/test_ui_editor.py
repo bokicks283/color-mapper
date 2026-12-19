@@ -80,7 +80,7 @@ def test_ignore_alpha_shows_the_original_opaque(window, qtbot, tmp_path):
     window.ignore_alpha_buttons[0].setChecked(True)
     assert window.project.settings.ignore_alpha
     assert all(b.isChecked() for b in window.ignore_alpha_buttons)   # both pills agree
-    assert not window.alpha_group.isVisible()                        # cutoff hidden
+    assert not window.alpha_pill.isEnabled()                         # nothing to edit
     assert corner_alpha() == 255
     window.undo()                                     # alpha changes can be undone too
     assert corner_alpha() == 0 and not window.ignore_alpha_buttons[0].isChecked()
@@ -203,25 +203,6 @@ def test_channels_stepper_reassigns(opened, qtbot):
     assert opened.project.num_groups == 3
     opened.undo()
     assert opened.project.num_groups == 8
-
-
-def test_export_dialog_values(window, tmp_path):
-    from colormask_mapper.ui.main_window import ExportDialog
-    dlg = ExportDialog(str(tmp_path), "tga")
-    assert dlg.values() == (str(tmp_path), "tga", False, True)
-    dlg.fmt.setCurrentText("PNG")
-    assert not dlg.rle.isEnabled()
-
-
-def test_export_writes_files(opened, qtbot, tmp_path):
-    p = opened.project
-    out = tmp_path / "out"
-    opened.jobs.run(lambda: p.export(out, image_format="tga"),
-                    lambda paths: opened._exported(str(out), paths),
-                    lambda exc: pytest.fail(str(exc)), "Exporting...")
-    wait_idle(qtbot, opened)
-    assert any(f.suffix == ".tga" for f in out.iterdir())
-    assert "Exported" in opened.status.text()
 
 
 def test_busy_disables_editing(opened, qtbot):

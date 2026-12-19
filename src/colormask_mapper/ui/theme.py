@@ -316,6 +316,7 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     QFrame[pill="group"] QToolButton:disabled {{ color: {p.muted}; }}
 
     /* ---- slider: track with a round handle ---- */
+    QSlider {{ min-height: {m.px(20)}px; background: transparent; }}
     QSlider::groove:horizontal {{
         background: {p.mid}; height: {m.px(8)}px; border-radius: {m.px(4)}px;
     }}

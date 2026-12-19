@@ -90,6 +90,15 @@ class Prefs:
         self.store.setValue("export_format", value)
 
     @property
+    def export_files(self) -> set[str]:
+        """Which files the Export window has ticked (names from dialogs.EXPORT_FILES)."""
+        return {name for name in str(self._get("export_files", "mask")).split("+") if name}
+
+    @export_files.setter
+    def export_files(self, names: set[str]) -> None:
+        self.store.setValue("export_files", "+".join(sorted(names)))
+
+    @property
     def sidebar_width(self) -> int:
         """Width of the channel sidebar in pixels; 0 = as narrow as fits."""
         return self._num("sidebar_width", 0, 0, 10_000)
