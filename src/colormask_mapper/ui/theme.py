@@ -114,6 +114,10 @@ class Metrics:
         return max(self.px(40), round(self.pt(19) * 1.5))
 
     @property
+    def title_h(self) -> int:         # the window's own title bar
+        return max(self.px(52), self.pill_h + self.px(10))
+
+    @property
     def status_h(self) -> int:        # status bar (at least)
         return max(self.px(36), round(self.pt(15) * 1.8))
 
@@ -181,7 +185,7 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     """The whole app's QSS for palette ``p`` at sizes ``m``.
 
     Selectors used (set as dynamic properties by widgets.py):
-      ``pill``      rounded buttons: "dark" (normal) or "flat"
+      ``pill``      rounded buttons: "dark" (normal), "small" (in cards), "flat" (title bar)
       ``tab``       the viewport's toggle tabs
       ``card``      rounded frames: "dark", "selected", "panel", and the
                     pills inside a card: "name", "coverage", "tray"
@@ -222,6 +226,23 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
         background: {p.light}; color: {p.text_on_light};
     }}
     QToolButton[pill="dark"]::menu-indicator {{ image: none; width: 0; }}
+
+    /* ---- title bar: menus are plain text until hovered or open ---- */
+    QFrame[bar="title"] {{ background: {p.window}; }}
+    QPushButton[pill="flat"], QToolButton[pill="flat"] {{
+        background: transparent; color: {p.text_on_light};
+        border: none; border-radius: {r_pill}px;
+        min-height: {m.pill_h}px; max-height: {m.pill_h}px;
+        padding: 0 {m.px(13)}px; font-size: {m.pt(14)}px;
+    }}
+    QMainWindow[theme="dark"] QPushButton[pill="flat"],
+    QMainWindow[theme="dark"] QToolButton[pill="flat"] {{ color: {p.text_on_dark}; }}
+    QMainWindow QPushButton[pill="flat"]:hover, QMainWindow QPushButton[pill="flat"]:pressed,
+    QMainWindow QToolButton[pill="flat"]:hover, QMainWindow QToolButton[pill="flat"]:pressed,
+    QMainWindow QPushButton[pill="flat"][attention="true"] {{
+        background: {p.card}; color: {p.text_on_dark};
+    }}
+    QToolButton[pill="flat"]::menu-indicator {{ image: none; width: 0; }}
 
     /* small pills inside channel cards */
     QPushButton[pill="small"] {{

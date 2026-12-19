@@ -124,3 +124,49 @@ def test_ancestor_pids_finds_our_parent():
     import os
     chain = entry._ancestor_pids(limit=3)
     assert chain and chain[0] == os.getppid()
+
+
+# ---------------------------------------------------------------------------
+# Custom title bar (the Windows messages themselves need a real desktop)
+# ---------------------------------------------------------------------------
+
+def test_edge_zones():
+    from colormask_mapper.ui import titlebar as T
+    def at(x, y):
+        return T.edge_zone(x, y, 800, 600, 8)
+    assert (at(0, 0), at(799, 0), at(0, 599), at(799, 599)) == (
+        T.HTTOPLEFT, T.HTTOPRIGHT, T.HTBOTTOMLEFT, T.HTBOTTOMRIGHT)
+    assert (at(400, 3), at(400, 595), at(3, 300), at(795, 300)) == (
+        T.HTTOP, T.HTBOTTOM, T.HTLEFT, T.HTRIGHT)
+    assert at(400, 300) is None and at(8, 8) is None
+
+
+def test_title_bar_zones(window, qtbot):
+    from colormask_mapper.ui import titlebar as T
+    bar = window.title_bar
+    for b in bar.buttons:
+        b.show()                      # hidden offscreen, where the system frame is used
+    window.show()
+    qtbot.wait(20)
+    def at(widget):
+        return bar.zone_at(widget.mapTo(window, widget.rect().center()))
+    assert at(bar.max_button) == T.HTMAXBUTTON
+    assert at(bar.close_button) == at(bar.min_button) == at(window.file_pill) == T.HTCLIENT
+    assert at(bar) == T.HTCAPTION                      # the empty middle drags the window
+    assert at(window.viewport) == T.HTCLIENT
+
+
+def test_window_buttons_work(window, qtbot):
+    bar = window.title_bar
+    window.show()
+    bar.max_button.click()
+    assert window.isMaximized()
+    bar.sync_state()
+    assert bar.max_button.kind == "restore"
+    bar.max_button.click()
+    assert not window.isMaximized()
+    bar.min_button.click()
+    assert window.isMinimized()
+    window.showNormal()
+    bar.close_button.click()
+    assert not window.isVisible()

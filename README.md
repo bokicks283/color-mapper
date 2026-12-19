@@ -112,7 +112,7 @@ src/colormask_mapper/
   core.py      image analysis, detail-aware channel assignment, edits, fidelity stats, export
   cli.py       command-line interface
   ui/          the Qt editor: app, main_window, channel_panel, viewport, widgets,
-               theme, preferences, workers, fonts/ (Roboto + Reem Kufi, OFL)
+               titlebar, theme, preferences, workers, fonts/ (Roboto + Reem Kufi, OFL)
   updater.py   GitHub Releases update check
   __main__.py  exe entry: no args -> editor, args -> CLI
 tests/         pytest suite (synthetic images only)

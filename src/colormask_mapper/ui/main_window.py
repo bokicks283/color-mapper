@@ -2,7 +2,7 @@
 
 Layout, top to bottom (following the Figma design)::
 
-    File  Edit  Help  Update
+    File  Edit  Help  Update                     (title bar)        (-) (o) (x)
     +- sidebar ---------------+  +- viewport container ----------------------+
     | channel cards (scroll)  |  |     [Original][Color Map][Reconstruction] |
     |                         |<>| +---------------------------------------+ |
@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import (QAction, QCloseEvent, QGuiApplication, QKeySequence, QResizeEvent,
                            QShowEvent)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
@@ -53,6 +53,7 @@ from . import widgets as W
 from .channel_panel import ChannelPanel
 from .preferences import Prefs, PreferencesDialog
 from .theme import build_stylesheet
+from .titlebar import TitleBar, native_frame_for
 from .viewport import ViewportArea, array_to_qimage
 from .workers import JobRunner
 
@@ -211,6 +212,7 @@ class MainWindow(QMainWindow):
         self._build_status_bar()
         self._connect_channel_panel()
 
+        self.native_frame = native_frame_for(self, self.title_bar)
         self.apply_preferences()
         self._apply_tabs()
         self.refresh()
@@ -226,7 +228,7 @@ class MainWindow(QMainWindow):
         """A top-bar pill that opens ``menu`` on click."""
         b = QToolButton()
         b.setText(text)
-        b.setProperty("pill", "dark")
+        b.setProperty("pill", "flat")
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.setMenu(menu)
         b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -265,13 +267,11 @@ class MainWindow(QMainWindow):
         self.file_pill = self._menu_pill("File", file_menu)
         self.edit_pill = self._menu_pill("Edit", edit_menu)
         self.help_pill = self._menu_pill("Help", help_menu)
-        self.update_pill = W.pill("Update", tooltip="Check for a newer version")
+        self.update_pill = W.pill("Update", tooltip="Check for a newer version", kind="flat")
         self.update_pill.clicked.connect(self.on_update_clicked)
-        self.menu_row = QHBoxLayout()
-        for b in (self.file_pill, self.edit_pill, self.help_pill, self.update_pill):
-            self.menu_row.addWidget(b)
-        self.menu_row.addStretch(1)
-        self.root.addLayout(self.menu_row)
+        self.title_bar = TitleBar(self, [self.file_pill, self.edit_pill, self.help_pill,
+                                         self.update_pill])
+        self.root.addWidget(self.title_bar)
 
     def _build_body(self) -> None:
         """The sidebar and the viewport container, with a splitter between."""
@@ -322,6 +322,17 @@ class MainWindow(QMainWindow):
         want = max(self.sidebar.minimumWidth(),
                    min(self.sidebar.maximumWidth(), self.prefs.sidebar_width))
         self.splitter.setSizes([want, max(1, self.splitter.width() - want)])
+
+    def nativeEvent(self, eventType, message):
+        """Windows messages; the custom title bar answers a few (titlebar.py)."""
+        frame = getattr(self, "native_frame", None)      # None while still being built
+        answer = frame.handle(int(message)) if frame is not None else None
+        return answer if answer is not None else (False, 0)
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self.title_bar.sync_state()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
@@ -421,8 +432,6 @@ class MainWindow(QMainWindow):
         if isinstance(app, QApplication):
             app.setStyleSheet(build_stylesheet(pal, m))
         gap = m.px(24)
-        self.menu_row.setContentsMargins(gap, m.px(14), gap, 0)
-        self.menu_row.setSpacing(m.px(10))
         self.body.setContentsMargins(gap, m.px(18), gap, m.px(20))
         self.splitter.setHandleWidth(m.px(22))
         pad = m.px(17)
@@ -434,8 +443,7 @@ class MainWindow(QMainWindow):
         self.viewport.apply_metrics(m, pal)
         for g in (self.alpha_group, self.k_stepper, self.detail):
             g.set_margins(m)
-        for b in (self.file_pill, self.edit_pill, self.help_pill, self.update_pill):
-            W.add_shadow(b, m, pal.shadow)
+        self.title_bar.apply_theme(m, pal)
         self.channels.apply_theme(m, pal)
         self._restore_sidebar()
         W.restyle(self)
