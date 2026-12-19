@@ -265,3 +265,100 @@ def test_flow_layout_wraps(qtbot):
         lay.addWidget(b)
     assert lay.heightForWidth(1000) == 20
     assert lay.heightForWidth(210) == 3 * 20 + 2 * 4      # two per line
+
+
+# ------------------------------------------------------------- layout ------
+
+def right_edge(widget, window):
+    return widget.mapTo(window, widget.rect().topRight()).x()
+
+
+@pytest.mark.parametrize("ui, font", [(60, 100), (100, 100), (200, 100), (100, 200)])
+def test_card_contents_fit_inside_the_card(opened, qtbot, ui, font):
+    """Nothing is squashed or cut off, at any UI or text size."""
+    opened.prefs.ui_percent, opened.prefs.font_percent = ui, font
+    opened.apply_preferences()
+    qtbot.wait(30)
+    for card, hexcard in opened.channels.rows:
+        assert card.height() == hexcard.height()
+        for w in (card.name_box, card.coverage_box, card.merge, card.split, card.tray_box, card.badge,
+                  card.name, card.coverage, card.tray):
+            spot = w.mapTo(card, w.rect().topLeft())
+            assert card.rect().contains(w.rect().translated(spot)), w
+            if w is not card.tray:
+                assert w.height() >= w.minimumSizeHint().height(), w
+        for text in (card.name, card.coverage, card.merge, card.split):
+            assert text.width() >= text.sizeHint().width(), text.text()
+        for dot in card.tray.findChildren(type(card.badge)):
+            assert dot.y() >= 0 and dot.geometry().bottom() < card.tray.height()
+
+
+def test_pill_radius_is_at_most_half_its_height():
+    """Qt draws square corners otherwise (that's why Coverage looked like a box)."""
+    import re
+    from colormask_mapper.ui.theme import LIGHT, Metrics, build_stylesheet
+    for m in (Metrics(), Metrics(0.6), Metrics(2.0), Metrics(1.0, 2.0)):
+        css = build_stylesheet(LIGHT, m)
+        for kind, height in (("name", m.name_h), ("coverage", m.coverage_h), ("tray", m.tray_h)):
+            found = re.search(rf'QFrame\[card="{kind}"\] {{ border-radius: (\d+)px', css)
+            assert found and int(found.group(1)) <= height / 2
+
+
+def test_tabs_end_at_the_viewport_edge(opened):
+    last = opened.tab_buttons["Reconstruction"]
+    assert right_edge(last, opened) == right_edge(opened.viewport, opened)
+    bottom = last.mapTo(opened, last.rect().bottomLeft()).y()
+    assert bottom + 1 == opened.viewport.mapTo(opened, opened.viewport.rect().topLeft()).y()
+
+
+def test_split_views_are_one_unit(opened, qtbot):
+    for b in opened.tab_buttons.values():
+        b.setChecked(True)
+    qtbot.wait(30)
+    panes = [opened.viewport.panes[n].geometry() for n in opened.viewport.visible_names()]
+    for a, b in zip(panes, panes[1:]):
+        assert b.left() - a.right() - 1 == 2          # only the divider line
+    assert panes[0].left() == 0 and panes[-1].right() == opened.viewport.rect().right()
+
+
+def test_wider_sidebar_widens_the_cards_and_is_remembered(opened, qtbot):
+    from colormask_mapper.ui.main_window import MainWindow
+    card, hexcard = opened.channels.rows[0]
+    before, hex_before = card.width(), hexcard.width()
+    opened.splitter.moveSplitter(opened.sidebar.width() + 120, 1)
+    qtbot.wait(30)
+    assert card.width() >= before + 100 and hexcard.width() == hex_before
+    again = MainWindow(opened.prefs, check_updates=False)      # "restart"
+    qtbot.addWidget(again)
+    again.resize(opened.size())
+    again.show()
+    assert again.sidebar.width() == opened.sidebar.width()
+
+
+def test_sidebar_has_limits(opened):
+    opened.splitter.moveSplitter(10, 1)
+    assert opened.sidebar.width() == opened.channels.needed_width()
+    opened.splitter.moveSplitter(5000, 1)
+    assert opened.sidebar.width() <= opened.width() // 2
+
+
+def test_status_text_is_centered_in_its_bar(opened):
+    bar, text = opened.status_bar, opened.status
+    above, below = text.y(), bar.height() - text.y() - text.height()
+    assert abs(above - below) <= 1
+    assert bar.width() == opened.width()
+
+
+def test_tray_scrollbar_shows_only_when_useful(opened, qtbot):
+    from colormask_mapper.ui.widgets import ColorDot, SwatchTray
+    tray = SwatchTray()
+    qtbot.addWidget(tray)
+    tray.resize(200, tray.height())
+    tray.show()
+    tray.set_bar_wanted(True)
+    assert not tray.bar.isVisible()                   # nothing to scroll
+    for _ in range(20):
+        tray.add(ColorDot("#804020", 30))
+    qtbot.waitUntil(lambda: tray.bar.isVisible())
+    tray.set_bar_wanted(False)
+    assert not tray.bar.isVisible()

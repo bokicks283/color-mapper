@@ -24,8 +24,8 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QBrush, QColor, QImage, QMouseEvent, QPainter, QPainterPath, QPixmap,
-                           QRegion, QTransform, QWheelEvent)
+from PySide6.QtGui import (QBrush, QColor, QImage, QMouseEvent, QPainter, QPixmap, QTransform,
+                           QWheelEvent)
 from PySide6.QtWidgets import (QFrame, QGraphicsPixmapItem, QGraphicsScene, QGraphicsView,
                                QHBoxLayout, QWidget)
 
@@ -261,13 +261,12 @@ class ViewSync:
 
 
 class Pane(QFrame):
-    """One view in the viewport: a rounded card with the image and, floating
-    at its top-left, that view's option pills."""
+    """One view in the viewport: the image and, floating at its top-left, that
+    view's option pills."""
 
     def __init__(self, name: str, parent: QWidget | None = None):
         super().__init__(parent)
         self.name = name
-        self.setProperty("card", "viewport")
         self.view = ImageView(self)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -304,15 +303,6 @@ class Pane(QFrame):
         m = self._metrics.px(14)
         width = max(50, self.width() - 2 * m)
         self.options.setGeometry(m, m, width, self.options_row.heightForWidth(width))
-        # Round the view's corners to match the card (the view would
-        # otherwise paint square corners over it).
-        path = QPainterPath()
-        r = self._metrics.card_radius
-        # The pane's own rect: the view fills it (no margins), and during a
-        # resize the view hasn't been resized yet.
-        path.addRoundedRect(QRectF(self.rect()), r, r)
-        self.view.setMask(QRegion(path.toFillPolygon().toPolygon()))
-        self.options.raise_()
         self.hint.setGeometry(0, 0, self.width(), self.height())
         self.hint.raise_()
         self.options.raise_()
@@ -334,12 +324,17 @@ class Pane(QFrame):
         self._place()
 
 
-class ViewportArea(QWidget):
-    """The right-hand area: the panes of the toggle tabs that are on,
-    side by side with equal widths."""
+class ViewportArea(QFrame):
+    """The image area: one rounded unit holding the panes of the toggle tabs
+    that are on, side by side with equal widths.
+
+    The divider lines are simply this frame's background, showing through a
+    2-pixel gap between the panes.
+    """
 
     def __init__(self, names: list[str], parent: QWidget | None = None):
         super().__init__(parent)
+        self.setProperty("card", "views")
         self.sync = ViewSync()
         self.panes: dict[str, Pane] = {}
         self.row = QHBoxLayout(self)
@@ -350,15 +345,18 @@ class ViewportArea(QWidget):
             self.sync.add(pane.view)
             self.row.addWidget(pane, 1)       # stretch 1 each = equal widths
             pane.hide()
+        self.corners = W.CornerOverlay(self, square_top_right=True, inner_shadow=True)
 
     def apply_metrics(self, m: Metrics, palette: Palette) -> None:
-        self.row.setSpacing(m.px(14))
+        self.row.setSpacing(2)
+        self.corners.set_look(palette.panel, m)
         for pane in self.panes.values():
             pane.apply_metrics(m, palette)
 
     def set_visible_panes(self, names: list[str]) -> None:
         for name, pane in self.panes.items():
             pane.setVisible(name in names)
+        self.corners.raise_()
 
     def visible_names(self) -> list[str]:
         return [n for n, p in self.panes.items() if p.isVisibleTo(self)]

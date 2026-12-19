@@ -41,3 +41,11 @@ def make_stripes(colors, stripe=6, height=10, alpha=None) -> Image.Image:
 @pytest.fixture
 def twelve_color_image():
     return make_stripes(TWELVE)
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    """Replace pytest-qt's plain QApplication with ours, so every UI test runs
+    with the bundled fonts and style and measures text like the real app."""
+    from colormask_mapper.ui.app import make_app
+    return make_app()

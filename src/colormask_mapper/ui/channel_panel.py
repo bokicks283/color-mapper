@@ -26,8 +26,8 @@ edits go through one place that also handles undo and refreshing.
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QColor, QMouseEvent
-from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QMenu, QScrollArea, QSizePolicy,
+from PySide6.QtGui import QColor, QEnterEvent, QMouseEvent
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QMenu, QScrollArea, QSizePolicy,
                                QVBoxLayout, QWidget)
 
 from .. import palette
@@ -83,6 +83,10 @@ class HexCard(QFrame):
             f"#HexSwatch {{ background: #{hex_code}; border-radius: {self._radius}px; }}"
             f"#HexSwatch QLabel {{ color: {readable_text(color)}; }}")
 
+    def set_selected(self, on: bool) -> None:
+        self.setProperty("card", "selected" if on else "dark")
+        W.restyle(self)
+
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit(event.modifiers())
@@ -99,17 +103,30 @@ class ChannelCard(QFrame):
     def __init__(self, metrics: Metrics, parent: QWidget | None = None):
         super().__init__(parent)
         self.setProperty("card", "dark")
-        self.setFixedSize(metrics.card_w, metrics.card_h)
+        # The width may grow with the sidebar (more swatches fit); the height
+        # is exactly what the parts need.
+        self.setMinimumWidth(metrics.card_w)
+        self.setFixedHeight(metrics.card_h)
         m = metrics
-        grid = QGridLayout(self)
-        grid.setContentsMargins(m.px(10), m.px(10), m.px(10), m.px(8))
-        grid.setHorizontalSpacing(m.px(8))
-        grid.setVerticalSpacing(m.px(5))
+        # Two independent columns above the tray, as in the design:
+        #   name pill       Merge Channel
+        #   coverage pill   Split Channel
+        # (In a grid the rows would have to line up, which wastes height.)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(m.card_pad, m.card_pad, m.card_pad, m.card_pad)
+        outer.setSpacing(m.card_gap)
+        columns = QHBoxLayout()
+        columns.setSpacing(m.px(8))
+        left, right = QVBoxLayout(), QVBoxLayout()
+        for col in (left, right):
+            col.setSpacing(m.card_gap)
+            col.setContentsMargins(0, 0, 0, 0)
 
         # Name pill: round letter badge + channel name.
-        self.name_box = W.card("inset")
+        self.name_box = W.card("name")
+        self.name_box.setFixedHeight(m.name_h)
         name_row = QHBoxLayout(self.name_box)
-        name_row.setContentsMargins(m.px(4), m.px(3), m.px(12), m.px(3))
+        name_row.setContentsMargins(m.px(5), 0, m.px(10), 0)
         name_row.setSpacing(m.px(8))
         self.badge = W.ColorDot("#888888", m.badge, "R", font_family=FONT_LETTER)
         self.badge.setToolTip("Change which mask color this channel uses")
@@ -118,32 +135,51 @@ class ChannelCard(QFrame):
         name_row.addWidget(self.name, 1)
 
         self.coverage = W.label("", "small")
-        self.coverage_box = W.card("inset")
+        self.coverage_box = W.card("coverage")
+        self.coverage_box.setFixedHeight(m.coverage_h)
         cov_row = QHBoxLayout(self.coverage_box)
-        cov_row.setContentsMargins(m.px(10), m.px(1), m.px(10), m.px(1))
+        cov_row.setContentsMargins(m.px(10), 0, m.px(10), 0)
         cov_row.addWidget(self.coverage)
 
         self.merge = W.pill("Merge Channel", kind="small")
         self.merge.setLayoutDirection(Qt.LayoutDirection.RightToLeft)   # icon after the text
-        self.merge.setIconSize(QSize(m.px(14), m.px(14)))
+        self.merge.setIconSize(QSize(m.px(13) + m.px(5), m.px(13)))
         self.split = W.pill("Split Channel", kind="small")
         self.merge.setToolTip("Combine this channel with another one")
         self.split.setToolTip("Break this channel into two")
 
-        self.tray_box = W.card("inset")
+        self.tray_box = W.card("tray")
+        self.tray_box.setFixedHeight(m.tray_h)
         tray_row = QHBoxLayout(self.tray_box)
         tray_row.setContentsMargins(0, 0, 0, 0)
-        self.tray = W.SwatchTray()
-        self.tray.setFixedHeight(m.swatch + m.px(14))
+        self.tray = W.SwatchTray(m)
         tray_row.addWidget(self.tray)
 
-        grid.addWidget(self.name_box, 0, 0)
-        grid.addWidget(self.merge, 0, 1)
-        grid.addWidget(self.coverage_box, 1, 0)
-        grid.addWidget(self.split, 1, 1)
-        grid.addWidget(self.tray_box, 2, 0, 1, 2)
-        grid.setColumnStretch(0, 1)
+        left.addWidget(self.name_box)
+        left.addWidget(self.coverage_box)
+        left.addStretch(1)
+        right.addWidget(self.merge)
+        right.addWidget(self.split)
+        right.addStretch(1)
+        columns.addLayout(left, 1)
+        columns.addLayout(right)
+        outer.addLayout(columns)
+        outer.addWidget(self.tray_box)
+        self._hovered = False
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def _update_tray_bar(self) -> None:
+        self.tray.set_bar_wanted(self._hovered or self.property("card") == "selected")
+
+    def enterEvent(self, event: QEnterEvent) -> None:
+        self._hovered = True
+        self._update_tray_bar()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self._update_tray_bar()
+        super().leaveEvent(event)
 
     def set_selected(self, on: bool) -> None:
         kind = "selected" if on else "dark"
@@ -152,6 +188,7 @@ class ChannelCard(QFrame):
             W.restyle(self)
             for child in self.findChildren(QWidget):
                 W.restyle(child)
+        self._update_tray_bar()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -185,6 +222,11 @@ class ChannelPanel(QScrollArea):
         self._project: ColorMaskProject | None = None
         self._selected: int | None = None
 
+    def needed_width(self) -> int:
+        """The narrowest sidebar that fits a row, its margins and the scrollbar."""
+        m = self.m
+        return m.card_w + m.gap + m.hex_w + m.px(14) + m.px(6) + m.px(8) + m.px(8) + m.px(5)
+
     def apply_theme(self, metrics: Metrics, pal: Palette) -> None:
         self.m, self.pal = metrics, pal
         self.preview.apply_theme(metrics, pal.card, pal.text_on_dark)
@@ -207,8 +249,8 @@ class ChannelPanel(QScrollArea):
         if project is None:
             return
         m = self.m
-        self.column.setContentsMargins(m.px(4), m.px(14), m.px(14), m.px(14))
-        self.column.setSpacing(m.gap)
+        self.column.setContentsMargins(m.px(14), m.px(14), m.px(8), m.px(14))
+        self.column.setSpacing(m.px(4))
         for info in project.groups():
             self.column.insertWidget(self.column.count() - 1, self._make_row(project, info))
         self.set_selected(selected)
@@ -217,7 +259,9 @@ class ChannelPanel(QScrollArea):
         m, g = self.m, info.index
         row = QWidget()
         lay = QHBoxLayout(row)
-        lay.setContentsMargins(0, 0, 0, 0)
+        # Cards cast a shadow to the right and below. A widget can't draw
+        # outside its parent, so the row keeps a little room there.
+        lay.setContentsMargins(0, 0, m.px(6), m.px(6))
         lay.setSpacing(m.gap)
         card, hexcard = ChannelCard(m), HexCard(m)
         W.add_shadow(card, m, self.pal.shadow)
@@ -232,7 +276,7 @@ class ChannelPanel(QScrollArea):
         card.coverage.setText(f"Coverage: {info.coverage * 100:.2f}%")
         card.coverage_box.setToolTip(f"{info.pixel_count:,} pixels, {n} original color"
                                      f"{'s' * (n != 1)}")
-        card.merge.setIcon(W.chevron_icon(m.px(14), self.pal.light, self.pal.inset))
+        card.merge.setIcon(W.chevron_icon(m.px(13), self.pal.light, self.pal.inset, gap=m.px(5)))
         card.split.setEnabled(project.num_groups < MAX_GROUPS and n > 1)
         if project.num_groups >= MAX_GROUPS:
             card.split.setToolTip("All 8 channels are in use: merge two first")
@@ -265,9 +309,8 @@ class ChannelPanel(QScrollArea):
         hexcard.clicked.connect(lambda mods, g=g: self.hexClicked.emit(g, mods))
         hexcard.resetRequested.connect(lambda g=g: self.resetColorRequested.emit(g))
 
-        lay.addWidget(card)
+        lay.addWidget(card, 1)               # the card takes any extra width
         lay.addWidget(hexcard)
-        lay.addStretch(1)
         row.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.rows.append((card, hexcard))
         return row
@@ -283,8 +326,9 @@ class ChannelPanel(QScrollArea):
 
     def set_selected(self, selected: int | None) -> None:
         self._selected = selected
-        for i, (card, _hex) in enumerate(self.rows):
+        for i, (card, hexcard) in enumerate(self.rows):
             card.set_selected(i == selected)
+            hexcard.set_selected(i == selected)
         if selected is not None and 0 <= selected < len(self.rows):
             self.ensureWidgetVisible(self.rows[selected][0])
 

@@ -22,12 +22,15 @@ Qt basics used throughout
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
+from collections.abc import Callable
+
+from PySide6.QtCore import (QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt,
+                            Signal)
 from PySide6.QtGui import (QColor, QEnterEvent, QFont, QIcon, QMouseEvent, QPainter, QPaintEvent,
-                           QPen, QPixmap)
+                           QPainterPath, QPen, QPixmap, QResizeEvent)
 from PySide6.QtWidgets import (QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout,
                                QLayoutItem, QPushButton, QScrollArea, QSizePolicy, QSlider,
-                               QToolButton, QWidget)
+                               QSplitter, QSplitterHandle, QToolButton, QWidget)
 
 from .theme import FONT_UI, Metrics
 
@@ -56,17 +59,19 @@ def pill(text: str, checkable: bool = False, tooltip: str = "", kind: str = "dar
     return b
 
 
-def chevron_icon(size: int, circle: str, arrow: str) -> QIcon:
+def chevron_icon(size: int, circle: str, arrow: str, gap: int = 0) -> QIcon:
     """The design's little round "v" badge (used on Merge Channel).
 
     Drawn with QPainter rather than typed as a character, because the
-    bundled fonts have no down-arrow glyph.
+    bundled fonts have no down-arrow glyph. ``gap`` adds empty space on the
+    left, because Qt has no setting for the space between text and icon.
     """
     ratio = 2                                   # draw at 2x for sharp edges on HiDPI
-    pix = QPixmap(size * ratio, size * ratio)
+    pix = QPixmap((size + gap) * ratio, size * ratio)
     pix.fill(Qt.GlobalColor.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.translate(gap * ratio, 0)
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor(circle))
     s = size * ratio
@@ -161,7 +166,7 @@ def add_shadow(widget: QWidget, metrics: Metrics, color: str = "#40000000") -> N
 
 
 def card(kind: str = "dark") -> QFrame:
-    """A rounded frame: "dark" card, "inset" area, "selected" card, "viewport"."""
+    """A frame styled by the stylesheet's ``card`` rules (see theme.py)."""
     f = QFrame()
     f.setProperty("card", kind)
     return f
@@ -291,6 +296,7 @@ class ColorDot(QWidget):
         self._text_color = QColor(text_color)
         self._font_family = font_family
         self._outline: QColor | None = None
+        self.clip: Callable[[], QPainterPath] | None = None   # set by SwatchTray
         self.setFixedSize(size, size)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -323,7 +329,14 @@ class ColorDot(QWidget):
         else:
             p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(self._color)
-        p.drawEllipse(r)
+        if self.clip is None:
+            p.drawEllipse(r)
+        else:
+            # Draw only the part inside the tray's rounded shape. Intersecting
+            # the two shapes keeps smooth edges; QPainter's own clipping doesn't.
+            circle = QPainterPath()
+            circle.addEllipse(r)
+            p.drawPath(circle.intersected(self.clip()))
         if self._text:
             f = QFont(self._font_family)
             f.setBold(True)
@@ -409,22 +422,103 @@ class SwatchPreview(QWidget):
         p.end()
 
 
-class SwatchTray(QScrollArea):
-    """A horizontal, scrollable row of :class:`ColorDot` swatches."""
+class OverlayBar(QWidget):
+    """A thin scrollbar drawn on top of a :class:`SwatchTray`.
 
-    def __init__(self, parent: QWidget | None = None):
+    A normal Qt scrollbar takes space from the content. This one floats over
+    the bottom of the swatches, and shows only while the channel card is
+    hovered or selected and there is something to scroll.
+    """
+
+    def __init__(self, tray: SwatchTray):
+        super().__init__(tray)
+        self._tray = tray
+        self._grab: float | None = None
+        self.hide()
+
+    def _handle(self) -> QRectF:
+        bar = self._tray.horizontalScrollBar()
+        total = bar.maximum() + bar.pageStep()
+        w = max(24.0, self.width() * bar.pageStep() / max(1, total))
+        x = (self.width() - w) * bar.value() / max(1, bar.maximum())
+        return QRectF(x, 0, w, self.height())
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(201, 201, 201, 191))
+        p.drawRoundedRect(self._handle(), self.height() / 2, self.height() / 2)
+        p.end()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        self._grab = event.position().x() - self._handle().x()
+        event.accept()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._grab is not None:
+            bar = self._tray.horizontalScrollBar()
+            free = max(1.0, self.width() - self._handle().width())
+            bar.setValue(round((event.position().x() - self._grab) / free * bar.maximum()))
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        self._grab = None
+        event.accept()
+
+
+class SwatchTray(QScrollArea):
+    """A horizontal, scrollable row of :class:`ColorDot` swatches, cut off at
+    its own rounded (pill) shape."""
+
+    def __init__(self, metrics: Metrics | None = None, parent: QWidget | None = None):
         super().__init__(parent)
+        self._m = m = metrics or Metrics()
         self.setWidgetResizable(True)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(m.tray_h)
         inner = QWidget()
         self.row = QHBoxLayout(inner)
-        self.row.setContentsMargins(6, 4, 6, 4)
-        self.row.setSpacing(6)
+        self.row.setContentsMargins(m.px(4), 0, m.px(4), 0)
+        self.row.setSpacing(m.px(4))
         self.row.addStretch(1)
         self.setWidget(inner)
+        self._bar_wanted = False
+        self.bar = OverlayBar(self)
+        self.horizontalScrollBar().valueChanged.connect(lambda _v: self._scrolled())
+        self.horizontalScrollBar().rangeChanged.connect(lambda _a, _b: self._update_bar())
+
+    def set_bar_wanted(self, on: bool) -> None:
+        """The card tells us when it's hovered or selected."""
+        self._bar_wanted = on
+        self._update_bar()
+
+    def _update_bar(self) -> None:
+        self.bar.setVisible(self._bar_wanted and self.horizontalScrollBar().maximum() > 0)
+        self.bar.raise_()
+        self.bar.update()
+
+    def _scrolled(self) -> None:
+        # Qt moves the already-drawn pixels when scrolling. The dots at the
+        # ends are cut to the pill shape, so they must be drawn again.
+        for dot in self.findChildren(ColorDot):
+            dot.update()
+        self.bar.update()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        inset, h = self._m.px(18), self._m.px(5)
+        self.bar.setGeometry(inset, self.height() - h - self._m.px(3),
+                             max(1, self.width() - 2 * inset), h)
+        self._scrolled()
+
+    def _clip_for(self, dot: ColorDot) -> QPainterPath:
+        """The tray's pill shape, in ``dot``'s own coordinates."""
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()), self.height() / 2, self.height() / 2)
+        return path.translated(QPointF(dot.mapFrom(self, QPoint(0, 0))))
 
     def clear(self) -> None:
         while self.row.count() > 1:          # keep the final stretch
@@ -434,6 +528,7 @@ class SwatchTray(QScrollArea):
                 w.deleteLater()
 
     def add(self, dot: ColorDot) -> None:
+        dot.clip = lambda: self._clip_for(dot)
         self.row.insertWidget(self.row.count() - 1, dot)
 
     def wheelEvent(self, event) -> None:
@@ -445,3 +540,116 @@ class SwatchTray(QScrollArea):
             event.accept()
         else:
             event.ignore()                   # let the channel list scroll instead
+
+
+class CornerOverlay(QWidget):
+    """Gives a container smooth rounded corners, on top of whatever is in it.
+
+    A widget's contents are always clipped to a rectangle, and ``setMask``
+    can only cut whole pixels (jagged corners). So this transparent widget
+    lies over its parent and paints the area *outside* the rounded shape in
+    the background color. Mouse events pass through it.
+
+    ``square_top_right`` keeps that corner square (a tab joins it there).
+    ``inner_shadow`` draws the design's soft shadow along the top and left.
+    """
+
+    def __init__(self, parent: QWidget, square_top_right: bool = False, inner_shadow: bool = False):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._parent = parent
+        self._square, self._shadow = square_top_right, inner_shadow
+        self._color, self._radius, self._depth = QColor("#000000"), 20, 12
+        self._cache: QPixmap | None = None     # redrawn only when the size or look changes
+        parent.installEventFilter(self)
+
+    def set_look(self, color: str, metrics: Metrics) -> None:
+        self._color = QColor(color)
+        self._radius, self._depth = metrics.card_radius, metrics.px(13)
+        self._cache = None
+        self.update()
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if obj is self._parent and event.type() == QEvent.Type.Resize:
+            self.setGeometry(self._parent.rect())
+            self.raise_()
+        return super().eventFilter(obj, event)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        self._cache = None
+        super().resizeEvent(event)
+
+    def _shape(self) -> QPainterPath:
+        r = QRectF(self.rect())
+        path = QPainterPath()
+        path.addRoundedRect(r, self._radius, self._radius)
+        if self._square:
+            corner = QPainterPath()
+            corner.addRect(r.right() - self._radius, 0, self._radius, self._radius)
+            path = path.united(corner)
+        return path
+
+    def _render(self) -> QPixmap:
+        ratio = self.devicePixelRatioF()
+        pix = QPixmap(self.size() * ratio)
+        pix.setDevicePixelRatio(ratio)
+        pix.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        shape = self._shape()
+        if self._shadow:
+            # Many faint layers, each shifted a little further, add up to a blur.
+            faint = QColor(0, 0, 0, max(1, 64 // self._depth))
+            for k in range(1, self._depth + 1):
+                p.fillPath(shape.subtracted(shape.translated(k, k)), faint)
+        outside = QPainterPath()
+        outside.addRect(QRectF(self.rect()))
+        p.fillPath(outside.subtracted(shape), self._color)
+        p.end()
+        return pix
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        if self._cache is None or self._cache.devicePixelRatio() != self.devicePixelRatioF():
+            self._cache = self._render()
+        p = QPainter(self)
+        p.drawPixmap(0, 0, self._cache)
+        p.end()
+
+
+class Grip(QSplitterHandle):
+    """The draggable gap between two areas: a short bar shows while hovered."""
+
+    def __init__(self, orientation: Qt.Orientation, splitter: QSplitter):
+        super().__init__(orientation, splitter)
+        self.setToolTip("Drag to resize")
+        self._hover = False
+
+    def enterEvent(self, event: QEnterEvent) -> None:
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, event) -> None:
+        self._hover = False
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        if not self._hover:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(128, 128, 128))
+        c = QPointF(self.rect().center())
+        p.drawRoundedRect(QRectF(c.x() - 2, c.y() - 30, 5, 60), 2.5, 2.5)
+        p.end()
+
+
+class GripSplitter(QSplitter):
+    """A horizontal ``QSplitter`` with a :class:`Grip` between its parts."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self.setChildrenCollapsible(False)
+
+    def createHandle(self) -> QSplitterHandle:
+        return Grip(self.orientation(), self)

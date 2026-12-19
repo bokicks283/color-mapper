@@ -89,6 +89,15 @@ class Prefs:
         self.store.setValue("export_format", value)
 
     @property
+    def sidebar_width(self) -> int:
+        """Width of the channel sidebar in pixels; 0 = as narrow as fits."""
+        return self._num("sidebar_width", 0, 0, 10_000)
+
+    @sidebar_width.setter
+    def sidebar_width(self, value: int) -> None:
+        self.store.setValue("sidebar_width", int(value))
+
+    @property
     def last_dir(self) -> str:
         return str(self._get("last_dir", ""))
 

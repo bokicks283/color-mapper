@@ -1,13 +1,16 @@
 """main_window.py - the editor window: menu pills, channel panel, viewport, status bar.
 
-Layout (a 2-column grid, following the Figma design)::
+Layout, top to bottom (following the Figma design)::
 
-    [File] [Edit] [Help] [Update]           [Original][Color Map][Reconstruction]
+    File  Edit  Help  Update
+    +- sidebar ---------------+  +- viewport container ----------------------+
+    | channel cards (scroll)  |  |     [Original][Color Map][Reconstruction] |
+    |                         |<>| +---------------------------------------+ |
+    |                         |  | | (option pills)   image(s)             | |
     +-------------------------+  +-------------------------------------------+
-    | channel cards (scroll)  |  | (option pills)                            |
-    |                         |  |                 viewport                  |
-    +-------------------------+  +-------------------------------------------+
-    status text
+    status bar
+
+The ``<>`` is a splitter: dragging it resizes the sidebar.
 
 The window holds no copy of the image data. Every action calls a method of
 the open :class:`~colormask_mapper.core.ColorMaskProject` and then
@@ -37,9 +40,10 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QCloseEvent, QGuiApplication, QKeySequence
+from PySide6.QtGui import (QAction, QCloseEvent, QGuiApplication, QKeySequence, QResizeEvent,
+                           QShowEvent)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                               QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLineEdit,
+                               QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLineEdit,
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSpinBox, QToolButton,
                                QVBoxLayout, QWidget)
 
@@ -195,21 +199,16 @@ class MainWindow(QMainWindow):
         central = QWidget()
         central.setObjectName("CentralWidget")
         self.setCentralWidget(central)
-        self.grid = QGridLayout(central)
+        self.root = QVBoxLayout(central)
+        self.root.setContentsMargins(0, 0, 0, 0)
+        self.root.setSpacing(0)
 
         pal, m = self.prefs.palette(), self.prefs.metrics()
         self._build_menu_pills()
-        self._build_tabs()
         self.channels = ChannelPanel(m, pal)
-        self.grid.addWidget(self.channels, 1, 0)
-        self.viewport = ViewportArea(list(TABS))
-        self.grid.addWidget(self.viewport, 1, 1)
+        self._build_body()
         self._build_pane_options()
-        self.status = W.label("", "status")
-        self.status.setWordWrap(True)
-        self.grid.addWidget(self.status, 2, 0, 1, 2)
-        self.grid.setColumnStretch(1, 1)
-        self.grid.setRowStretch(1, 1)
+        self._build_status_bar()
         self._connect_channel_panel()
 
         self.apply_preferences()
@@ -272,9 +271,67 @@ class MainWindow(QMainWindow):
         for b in (self.file_pill, self.edit_pill, self.help_pill, self.update_pill):
             self.menu_row.addWidget(b)
         self.menu_row.addStretch(1)
-        self.grid.addLayout(self.menu_row, 0, 0, Qt.AlignmentFlag.AlignTop)
+        self.root.addLayout(self.menu_row)
 
-    def _build_tabs(self) -> None:
+    def _build_body(self) -> None:
+        """The sidebar and the viewport container, with a splitter between."""
+        self.sidebar = W.card("panel")
+        self.side_col = QVBoxLayout(self.sidebar)
+        self.side_col.addWidget(self.channels)
+        self.sidebar_corners = W.CornerOverlay(self.sidebar)
+
+        self.view_card = W.card("panel")
+        self.view_col = QVBoxLayout(self.view_card)
+        self.view_col.setSpacing(0)
+        self.view_col.addLayout(self._build_tabs())
+        self.viewport = ViewportArea(list(TABS))
+        self.view_col.addWidget(self.viewport, 1)
+
+        self.splitter = W.GripSplitter()
+        self.splitter.addWidget(self.sidebar)
+        self.splitter.addWidget(self.view_card)
+        self.splitter.setStretchFactor(0, 0)     # a bigger window grows the viewport,
+        self.splitter.setStretchFactor(1, 1)     # not the sidebar
+        self.splitter.splitterMoved.connect(self._on_sidebar_dragged)
+        self.body = QVBoxLayout()
+        self.body.addWidget(self.splitter)
+        self.root.addLayout(self.body, 1)
+
+    def _build_status_bar(self) -> None:
+        """A bar along the window's bottom edge. The text is centered
+        vertically, and the bar grows if a long message wraps."""
+        self.status_bar = QFrame()
+        self.status_bar.setProperty("bar", "status")
+        self.status_row = QHBoxLayout(self.status_bar)
+        self.status = W.label("", "status")
+        self.status.setWordWrap(True)
+        self.status_row.addWidget(self.status)
+        self.root.addWidget(self.status_bar)
+
+    def _on_sidebar_dragged(self, _pos: int, _index: int) -> None:
+        self.prefs.sidebar_width = self.sidebar.width()
+
+    def _limit_sidebar(self) -> None:
+        """Between "a row just fits" and about half the window."""
+        least = self.channels.needed_width()
+        self.sidebar.setMinimumWidth(least)
+        self.sidebar.setMaximumWidth(max(least, self.width() // 2))
+
+    def _restore_sidebar(self) -> None:
+        self._limit_sidebar()
+        want = max(self.sidebar.minimumWidth(),
+                   min(self.sidebar.maximumWidth(), self.prefs.sidebar_width))
+        self.splitter.setSizes([want, max(1, self.splitter.width() - want)])
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._limit_sidebar()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self._restore_sidebar()             # only now is the real window width known
+
+    def _build_tabs(self) -> QHBoxLayout:
         """Toggle tabs: any combination can be on (at least one); the
         viewport splits evenly between the ones that are on."""
         self.tab_buttons: dict[str, QPushButton] = {}
@@ -290,9 +347,8 @@ class MainWindow(QMainWindow):
             b.toggled.connect(lambda on, n=name: self._on_tab_toggled(n, on))
             self.tab_buttons[name] = b
             row.addWidget(b)
-        row.addSpacing(24)
         self.tab_buttons["Original"].setChecked(True)
-        self.grid.addLayout(row, 0, 1, Qt.AlignmentFlag.AlignBottom)
+        return row
 
     def _build_pane_options(self) -> None:
         """The option pills floating at the top-left of each view."""
@@ -365,19 +421,23 @@ class MainWindow(QMainWindow):
         if isinstance(app, QApplication):
             app.setStyleSheet(build_stylesheet(pal, m))
         gap = m.px(24)
-        self.grid.setContentsMargins(gap, m.px(18), gap, m.px(12))
-        self.grid.setHorizontalSpacing(m.px(10))
-        self.grid.setVerticalSpacing(0)
+        self.menu_row.setContentsMargins(gap, m.px(14), gap, 0)
         self.menu_row.setSpacing(m.px(10))
-        self.channels.setFixedWidth(m.card_w + m.hex_w + m.gap + m.px(24))
+        self.body.setContentsMargins(gap, m.px(18), gap, m.px(20))
+        self.splitter.setHandleWidth(m.px(22))
+        pad = m.px(17)
+        self.view_col.setContentsMargins(pad, pad, pad, pad)
+        self.status_row.setContentsMargins(gap, m.px(4), gap, m.px(4))
+        self.status_bar.setMinimumHeight(m.status_h)
+        self.side_col.setContentsMargins(0, 0, m.px(5), 0)    # scrollbar clear of the edge
+        self.sidebar_corners.set_look(pal.window, m)
         self.viewport.apply_metrics(m, pal)
         for g in (self.alpha_group, self.k_stepper, self.detail):
             g.set_margins(m)
         for b in (self.file_pill, self.edit_pill, self.help_pill, self.update_pill):
             W.add_shadow(b, m, pal.shadow)
-        for pane in self.viewport.panes.values():
-            W.add_shadow(pane, m, pal.shadow)
         self.channels.apply_theme(m, pal)
+        self._restore_sidebar()
         W.restyle(self)
 
     def preferences_dialog(self) -> None:
