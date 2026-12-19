@@ -280,3 +280,54 @@ def test_importing_another_image_asks_first(win, tmp_path, monkeypatch, qtbot):
     win.open_image_dialog()
     qtbot.waitUntil(lambda: win.project.width == 4, timeout=10_000)
     assert not win.is_unsaved() and not win.undo_stack
+
+
+# ------------------------------------------------------------ update ------
+
+@pytest.mark.parametrize("problem", ["", "The download is damaged."])
+def test_update_dialog(win, qtbot, tmp_path, monkeypatch, problem):
+    from colormask_mapper import updater
+    from colormask_mapper.ui.update_dialog import UpdateDialog
+    exe, steps = tmp_path / "app.exe", []
+
+    def download(info, target, progress):
+        progress(10_000_000, 80_000_000)
+        if problem:
+            raise updater.UpdateError(problem)
+        return tmp_path / "app.new.exe"
+    monkeypatch.setattr(updater, "download", download)
+    monkeypatch.setattr(updater, "test_run", lambda new, version: steps.append(("test", version)))
+    monkeypatch.setattr(updater, "install", lambda new, target: steps.append(("install", target)))
+    monkeypatch.setattr(updater, "start", lambda target: steps.append(("start", target)))
+    d = UpdateDialog(updater.UpdateInfo("9.0.0", "", ""), exe, win)
+    d.show()
+    qtbot.waitUntil(lambda: not d.isVisible(), timeout=5000)
+    assert d.error == problem and (d.result() == 1) == (not problem)
+    assert steps == ([] if problem else [("test", "9.0.0"), ("install", exe), ("start", exe)])
+
+
+def test_update_dialog_cancel(win, qtbot, tmp_path, monkeypatch):
+    import time
+    from colormask_mapper import updater
+    from colormask_mapper.ui.update_dialog import UpdateDialog
+
+    def download(info, target, progress):
+        while progress(1, 2):
+            time.sleep(0.01)
+        raise updater.UpdateError("Cancelled.")
+    monkeypatch.setattr(updater, "download", download)
+    d = UpdateDialog(updater.UpdateInfo("9.0.0", "", ""), tmp_path / "app.exe", win)
+    d.show()
+    d.cancel_button.click()
+    qtbot.waitUntil(lambda: not d.isVisible(), timeout=5000)
+    assert d.error == "" and d.result() == 0
+
+
+def test_running_from_source_offers_the_download_page(win, monkeypatch):
+    from colormask_mapper.updater import UpdateInfo
+    asked, opened = [], []
+    monkeypatch.setattr(main_window, "choose", lambda _w, _t, text, _b: asked.append(text) or "Open page")
+    monkeypatch.setattr(main_window.webbrowser, "open", opened.append)
+    win.update_info = UpdateInfo("9.9.9", "https://example.invalid/r", "")
+    win.on_update_clicked()
+    assert "source code" in asked[0] and opened == ["https://example.invalid/r"]

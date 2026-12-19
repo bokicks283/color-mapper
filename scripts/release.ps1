@@ -4,16 +4,16 @@
 
 .DESCRIPTION
     Teammates get updates from GitHub Releases: the app checks the latest
-    release on startup and offers the download page when it's newer than
+    release on startup and offers to update itself when it's newer than
     the version they run. This script produces exactly such a release:
 
       1. Checks the git working tree is clean (so the release = a commit).
       2. Writes the new version into src/colormask_mapper/__init__.py.
       3. Runs the test suite. Any failure aborts the release.
-      4. Builds dist\ColorMaskMapper.exe.
+      4. Builds dist\ColorMaskMapper.exe, and a .sha256 file with its checksum.
       5. Commits "Release vX.Y.Z", tags it vX.Y.Z.
       6. Asks for confirmation, then pushes and creates the GitHub release
-         with the exe attached (needs the GitHub CLI `gh`, logged in).
+         with the exe and the checksum attached (needs the GitHub CLI `gh`, logged in).
 
     The confirmation in step 6 is the last chance to stop before teammates
     see the release, so it must come from a person. If nobody can answer
@@ -102,6 +102,12 @@ try {
     # (built with --windowed) and collects its output when it is piped.
     $built = (& "dist\ColorMaskMapper.exe" --version | Out-String).Trim()
     if ($built -notmatch [regex]::Escape($Version)) { throw "Built exe reports '$built', expected $Version" }
+    # The checksum lets the app verify its download before it updates itself
+    # (see updater.py). Format, as other tools use it: "<hash>  <file name>".
+    $exePath = Join-Path $RepoRoot "dist\ColorMaskMapper.exe"
+    $hash = (Get-FileHash -Algorithm SHA256 $exePath).Hash.ToLower()
+    [IO.File]::WriteAllText("$exePath.sha256", "$hash  ColorMaskMapper.exe`n")
+    Write-Host "SHA-256: $hash"
 
     # --- 5. commit + tag --------------------------------------------------
     Invoke-Checked { git add $init } "git add"
@@ -118,12 +124,12 @@ try {
     if ($answer -notmatch '^(y|yes)$') {
         Write-Host "Not published. The commit and tag exist locally; run this to publish later:"
         Write-Host "  git push origin HEAD --follow-tags"
-        Write-Host "  gh release create $tag dist\ColorMaskMapper.exe --title `"ColorMask Mapper $tag`" --generate-notes"
+        Write-Host "  gh release create $tag dist\ColorMaskMapper.exe dist\ColorMaskMapper.exe.sha256 --title `"ColorMask Mapper $tag`" --generate-notes"
         exit 0
     }
     Invoke-Checked { git push origin HEAD --follow-tags } "git push"
     # --generate-notes: GitHub writes release notes from the commits since the last tag.
-    Invoke-Checked { gh release create $tag "dist\ColorMaskMapper.exe" --title "ColorMask Mapper $tag" --generate-notes } "gh release"
+    Invoke-Checked { gh release create $tag "dist\ColorMaskMapper.exe" "dist\ColorMaskMapper.exe.sha256" --title "ColorMask Mapper $tag" --generate-notes } "gh release"
     Write-Host "Released $tag." -ForegroundColor Green
 }
 finally {

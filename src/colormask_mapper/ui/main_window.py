@@ -62,6 +62,7 @@ from .selection import Selection
 from .theme import build_stylesheet
 from .titlebar import TitleBar, native_frame_for
 from .toolbar import PICK, SIMILAR, HeadRow, ToolBar
+from .update_dialog import UpdateDialog
 from .viewport import ViewportArea
 from .workers import JobRunner
 
@@ -143,6 +144,8 @@ class MainWindow(QMainWindow):
 
         self._update_signals = _UpdateSignals()
         self._update_signals.found.connect(self._on_update_result)
+        # Delete the previous version after an update (it may still be closing).
+        threading.Thread(target=updater.clean_up, args=(updater.running_exe(),), daemon=True).start()
         if check_updates:
             QTimer.singleShot(1500, lambda: self.check_updates(quiet=True))
 
@@ -1201,11 +1204,25 @@ class MainWindow(QMainWindow):
         if self.update_info is None:
             self.check_updates(quiet=False)
             return
-        answer = choose(self, "Update", f"Version {self.update_info.latest_version} is available "
-                                        f"(you have {__version__}).\n\nOpen the download page?",
-                        ["Not now", "Open page"])
-        if answer == "Open page":
-            webbrowser.open(self.update_info.url)
+        info, exe = self.update_info, updater.running_exe()
+        news = f"Version {info.latest_version} is available (you have {__version__})."
+        problem = updater.why_not_here(info, exe)
+        if problem or exe is None:
+            if choose(self, "Update", f"{news}\n\n{problem} Please download it yourself.",
+                      ["Not now", "Open page"]) == "Open page":
+                webbrowser.open(info.url)
+            return
+        answer = choose(self, "Update", f"{news}\n\nUpdate now? The app restarts when it's done.",
+                        ["Not now", "What's new", "Update"])
+        if answer == "What's new":
+            webbrowser.open(info.url)
+        elif answer == "Update" and self.may_discard():
+            dlg = UpdateDialog(info, exe, self)
+            if dlg.exec() == UpdateDialog.DialogCode.Accepted:
+                self._saved = None               # already asked: don't ask again when closing
+                self.close()
+            elif dlg.error:
+                inform(self, "Update", dlg.error)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self.may_discard():
