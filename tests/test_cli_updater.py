@@ -75,6 +75,19 @@ def test_cli_mapping_reapply(texture, tmp_path):
     assert np.array_equal(m1, m2)
 
 
+def test_cli_prints_the_colors_it_exports(texture, tmp_path, capsys):
+    """A mapping with a picked channel color: the summary shows that color too."""
+    out = tmp_path / "a"
+    cli.main([str(texture), "-o", str(out)])
+    project = out / "crate.cmproj.json"
+    data = json.loads(project.read_text())
+    data["groups"][0]["output_hex"] = "123456"
+    project.write_text(json.dumps(data))
+    capsys.readouterr()
+    cli.main([str(texture), "-o", str(tmp_path / "b"), "--mapping", str(project)])
+    assert "#123456" in capsys.readouterr().out
+
+
 def test_cli_ignore_alpha(tmp_path):
     arr = np.asarray(make_stripes(TWELVE)).copy()
     arr[..., 3] = 0                                   # fully transparent image

@@ -82,6 +82,7 @@ class HexCard(QFrame):
         self.text = W.label("", "hex")
         self.text.setAlignment(Qt.AlignmentFlag.AlignCenter)
         inner = QVBoxLayout(self.swatch)
+        inner.setContentsMargins(0, 0, 0, 0)     # the code needs all of the width
         inner.addWidget(self.text)
         lay = QVBoxLayout(self)
         m = metrics.px(10)

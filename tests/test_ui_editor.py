@@ -246,7 +246,8 @@ def test_card_contents_fit_inside_the_card(opened, qtbot, ui, font):
             assert card.rect().contains(w.rect().translated(spot)), w
             if w is not card.tray:
                 assert w.height() >= w.minimumSizeHint().height(), w
-        for text in (card.name, card.coverage, card.merge, card.split):
+        hexcard.set_color("DDDDDD", edited=True)
+        for text in (card.name, card.coverage, card.merge, card.split, hexcard.text):
             assert text.width() >= text.sizeHint().width(), text.text()
         for dot in card.tray.findChildren(type(card.badge)):
             assert dot.y() >= 0 and dot.geometry().bottom() < card.tray.height()

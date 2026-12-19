@@ -171,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
 
         print(f"[OK]   {path.name}: {len(proj.colors)} colors -> {proj.num_groups} channels, {how}")
         for g in proj.groups():
-            print(f"         {g.slot}  #{'%02X%02X%02X' % g.rep_rgb}  {g.coverage * 100:6.2f}%  "
+            print(f"         {g.slot}  #{'%02X%02X%02X' % proj.output_rgb(g.index)}  {g.coverage * 100:6.2f}%  "
                   f"({len(g.member_idx)} colors)")
         print(f"         {proj.fidelity_text()}")
         print(f"         -> {paths['mask']}")
