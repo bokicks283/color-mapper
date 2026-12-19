@@ -19,11 +19,11 @@ stylesheet and applies it to the whole app: every widget restyles itself.
 
 The design
 ----------
-Taken from the Figma concept: a light grey window, dark rounded cards, fully
-rounded "pill" buttons, soft drop shadows, Roboto Bold for text and Reem
-Kufi Bold for the big channel letters. Rule from docs/UI_REDESIGN.md: every
-interactive element is *dark* normally and turns *light* when hovered,
-pressed, selected or switched on.
+Taken from the Figma concept: rounded cards, fully rounded "pill" buttons, soft
+drop shadows, Roboto Bold for text and Reem Kufi Bold for the big channel
+letters. Rule from docs/UI_REDESIGN.md: every button is *dark* normally and
+turns *light* when hovered, pressed or switched on. That holds in both themes;
+the light theme ("clean white") differs in its window and card colors.
 
 Sizes below are the Figma sizes scaled by about 0.6 (the design is drawn
 for a 1940 px wide window), rounded to friendly numbers. ``Metrics.ui_scale``
@@ -40,42 +40,67 @@ FONT_LETTER = "Reem Kufi"
 
 @dataclass(frozen=True)
 class Palette:
-    """The colors of one theme. ``frozen=True`` makes it read-only."""
-    window: str          # window background
-    panel: str           # containers on the window: sidebar, viewport, status bar
-    card: str            # dark cards and dark (normal-state) buttons
-    inset: str           # slightly lighter areas inside cards
-    mid: str             # trays, slider tracks, scrollbars
-    light: str           # light (hover / on / selected) elements
-    text_on_dark: str    # text on card / button colors
-    text_on_light: str   # text on light elements
-    text_muted: str      # text on the selected (light) card
-    viewport: str        # behind the image
-    checker_a: str       # transparency checkerboard
+    """The colors of one theme. ``frozen=True`` makes it read-only.
+
+    Colors are named by *role* ("button", "card"), not by look ("dark"),
+    because the same role is dark in one theme and light in the other.
+    Each background has its text color next to it.
+    """
+    window: str          # window and dialog background
+    text: str            # text directly on the window, the panel or the status bar
+    panel: str           # the channel container and the status bar
+    # channel cards
+    card: str
+    card_text: str
+    inset: str           # pills and the swatch tray inside a card
+    muted: str           # disabled text
+    # the selected channel card
+    sel_card: str
+    sel_text: str
+    sel_pill: str
+    sel_muted: str
+    # buttons, menus and tabs: normal, and "active" = hovered, pressed or on
+    button: str
+    button_text: str
+    button_hi: str       # a button that's off but hovered (tabs), or disabled
+    active: str
+    active_text: str
+    # small pills inside a card, when hovered
+    pill_hover: str
+    pill_hover_text: str
+    # the rest
+    mid: str             # slider tracks, the divider between views
+    scroll: str          # scrollbar handles
+    viewport: str        # behind the image (dark in both themes, on purpose:
+    checker_a: str       # textures are always judged against the same backdrop)
     checker_b: str
-    accent: str          # selection outline in the viewport, focus rings
+    hint: str            # text on the empty viewport
+    accent: str          # marks selected swatches
     shadow: str          # drop-shadow color, #AARRGGBB
-    scroll: str          # scrollbar handles (they sit on ``panel``)
-    select_pill: str = "#a4a4a4"   # pills on the selected (light) card
-    select_off: str = "#6c6c6c"    # disabled text on those pills
 
 
 LIGHT = Palette(
-    window="#d9d9d9", panel="#a4a4a4", card="#202020", inset="#303030", mid="#a4a4a4",
-    light="#d9d9d9", text_on_dark="#d9d9d9", text_on_light="#202020",
-    text_muted="#8a8a8a", viewport="#2a2a2a", checker_a="#3a3a3a",
-    checker_b="#2e2e2e", accent="#3ad0e0", shadow="#40000000",
-    scroll="#d9d9d9",
+    window="#f1f3f5", text="#23272b", panel="#e3e7eb",
+    card="#ffffff", card_text="#23272b", inset="#eef1f4", muted="#99a2ab",
+    sel_card="#23272b", sel_text="#f1f3f5", sel_pill="#3a4046", sel_muted="#8a939c",
+    button="#23272b", button_text="#f1f3f5", button_hi="#3a4046",
+    active="#ffffff", active_text="#23272b",
+    pill_hover="#23272b", pill_hover_text="#f1f3f5",
+    mid="#b9c2ca", scroll="#b3bcc5",
+    viewport="#2a2d30", checker_a="#3a3e42", checker_b="#2f3337", hint="#9aa3ab",
+    accent="#12a5bd", shadow="#30000000",
 )
 
-# Dark theme: the window goes dark and the cards a bit darker still, so the
-# same "dark = normal, light = active" rule keeps working.
 DARK = Palette(
-    window="#3a3a3a", panel="#2b2b2b", card="#161616", inset="#242424", mid="#4a4a4a",
-    light="#d9d9d9", text_on_dark="#d9d9d9", text_on_light="#161616",
-    text_muted="#8a8a8a", viewport="#1e1e1e", checker_a="#2c2c2c",
-    checker_b="#242424", accent="#3ad0e0", shadow="#80000000",
-    scroll="#5a5a5a",
+    window="#3a3a3a", text="#d9d9d9", panel="#2b2b2b",
+    card="#161616", card_text="#d9d9d9", inset="#242424", muted="#8a8a8a",
+    sel_card="#d9d9d9", sel_text="#161616", sel_pill="#a4a4a4", sel_muted="#6c6c6c",
+    button="#161616", button_text="#d9d9d9", button_hi="#242424",
+    active="#d9d9d9", active_text="#161616",
+    pill_hover="#d9d9d9", pill_hover_text="#161616",
+    mid="#4a4a4a", scroll="#5a5a5a",
+    viewport="#1e1e1e", checker_a="#2c2c2c", checker_b="#242424", hint="#8a8a8a",
+    accent="#3ad0e0", shadow="#80000000",
 )
 
 THEMES = {"light": LIGHT, "dark": DARK}
@@ -104,6 +129,10 @@ class Metrics:
     @property
     def pill_h(self) -> int:          # menu and option pills
         return max(self.px(30), round(self.pt(13) * 1.5))
+
+    @property
+    def field_h(self) -> int:         # text and number boxes
+        return self.pill_h
 
     @property
     def small_pill_h(self) -> int:    # Merge / Split buttons on a channel card
@@ -181,15 +210,30 @@ class Metrics:
         return self.px(12)
 
 
+# The theme in use. Dialogs and menus are created on the fly all over the app;
+# they read it here instead of having it passed through every call.
+_current: tuple[Palette, Metrics] = (DARK, Metrics())
+
+
+def current() -> tuple[Palette, Metrics]:
+    """The palette and sizes in use right now."""
+    return _current
+
+
+def set_current(pal: Palette, m: Metrics) -> None:
+    global _current
+    _current = (pal, m)
+
+
 def build_stylesheet(p: Palette, m: Metrics) -> str:
     """The whole app's QSS for palette ``p`` at sizes ``m``.
 
     Selectors used (set as dynamic properties by widgets.py):
       ``pill``      rounded buttons: "dark" (normal), "small" (in cards), "flat" (title bar)
       ``tab``       the viewport's toggle tabs
-      ``card``      rounded frames: "dark", "selected", "panel", and the
+      ``card``      rounded frames: "dark" (normal), "selected", "dialog", and the
                     pills inside a card: "name", "coverage", "tray"
-      ``role``      text labels: "title", "small", "status", "letter", "hex"
+      ``role``      text labels: "title", "small", "status", "letter", "hex", "hint"
     """
     r_pill = m.pill_h // 2
     r_small = m.small_pill_h // 2
@@ -199,17 +243,15 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
         font-weight: 700;
         font-size: {m.pt(13)}px;
     }}
-    QMainWindow, QDialog, #CentralWidget {{
-        background: {p.window};
-    }}
+    QMainWindow, #CentralWidget {{ background: {p.window}; }}
     QToolTip {{
-        background: {p.card}; color: {p.text_on_dark};
-        border: none; padding: {m.px(4)}px {m.px(8)}px; border-radius: {m.px(8)}px;
+        background: {p.button}; color: {p.button_text};
+        border: none; padding: {m.px(4)}px {m.px(8)}px;
     }}
 
-    /* ---- pills: dark normally, light when hovered, pressed or on ---- */
+    /* ---- pills: one look normally, the "active" one when hovered, pressed or on ---- */
     QPushButton[pill="dark"], QToolButton[pill="dark"] {{
-        background: {p.card}; color: {p.text_on_dark};
+        background: {p.button}; color: {p.button_text};
         border: none; border-radius: {r_pill}px;
         min-height: {m.pill_h}px; max-height: {m.pill_h}px;
         padding: 0 {m.px(16)}px;
@@ -217,102 +259,97 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     QPushButton[pill="dark"]:hover, QPushButton[pill="dark"]:checked,
     QPushButton[pill="dark"]:pressed, QToolButton[pill="dark"]:hover,
     QToolButton[pill="dark"]:pressed {{
-        background: {p.light}; color: {p.text_on_light};
+        background: {p.active}; color: {p.active_text};
     }}
-    QPushButton[pill="dark"]:disabled {{
-        background: {p.inset}; color: {p.text_muted};
-    }}
-    QPushButton[pill="dark"][attention="true"] {{
-        background: {p.light}; color: {p.text_on_light};
-    }}
+    QPushButton[pill="dark"]:disabled {{ background: {p.button_hi}; color: {p.muted}; }}
+    QPushButton[pill="dark"]::menu-indicator,
     QToolButton[pill="dark"]::menu-indicator {{ image: none; width: 0; }}
 
     /* ---- title bar: menus are plain text until hovered or open ---- */
     QFrame[bar="title"] {{ background: {p.window}; }}
     QPushButton[pill="flat"], QToolButton[pill="flat"] {{
-        background: transparent; color: {p.text_on_light};
+        background: transparent; color: {p.text};
         border: none; border-radius: {r_pill}px;
         min-height: {m.pill_h}px; max-height: {m.pill_h}px;
         padding: 0 {m.px(13)}px; font-size: {m.pt(14)}px;
     }}
-    QMainWindow[theme="dark"] QPushButton[pill="flat"],
-    QMainWindow[theme="dark"] QToolButton[pill="flat"] {{ color: {p.text_on_dark}; }}
-    QMainWindow QPushButton[pill="flat"]:hover, QMainWindow QPushButton[pill="flat"]:pressed,
-    QMainWindow QToolButton[pill="flat"]:hover, QMainWindow QToolButton[pill="flat"]:pressed,
-    QMainWindow QPushButton[pill="flat"][attention="true"] {{
-        background: {p.card}; color: {p.text_on_dark};
+    QPushButton[pill="flat"]:hover, QPushButton[pill="flat"]:pressed,
+    QToolButton[pill="flat"]:hover, QToolButton[pill="flat"]:pressed,
+    QPushButton[pill="flat"][attention="true"] {{
+        background: {p.button}; color: {p.button_text};
     }}
     QToolButton[pill="flat"]::menu-indicator {{ image: none; width: 0; }}
 
     /* small pills inside channel cards */
     QPushButton[pill="small"] {{
-        background: {p.inset}; color: {p.text_on_dark};
+        background: {p.inset}; color: {p.card_text};
         border: none; border-radius: {r_small}px;
         min-height: {m.small_pill_h}px; max-height: {m.small_pill_h}px;
         padding: 0 {m.px(10)}px; font-size: {m.pt(11)}px;
     }}
-    QFrame[card="selected"] QPushButton[pill="small"] {{
-        background: {p.select_pill}; color: {p.text_on_light};
-    }}
-    QFrame[card="selected"] QPushButton[pill="small"]:disabled {{ color: {p.select_off}; }}
-    QFrame[card="selected"] QPushButton[pill="small"]:hover:enabled {{
-        background: {p.card}; color: {p.text_on_dark};
-    }}
     QPushButton[pill="small"]:hover, QPushButton[pill="small"]:pressed {{
-        background: {p.light}; color: {p.text_on_light};
+        background: {p.pill_hover}; color: {p.pill_hover_text};
     }}
-    QPushButton[pill="small"]:disabled {{ color: {p.text_muted}; }}
+    QPushButton[pill="small"]:disabled {{ color: {p.muted}; }}
+    QFrame[card="selected"] QPushButton[pill="small"] {{
+        background: {p.sel_pill}; color: {p.sel_text};
+    }}
+    QFrame[card="selected"] QPushButton[pill="small"]:hover:enabled {{
+        background: {p.sel_text}; color: {p.sel_card};
+    }}
+    QFrame[card="selected"] QPushButton[pill="small"]:disabled {{ color: {p.sel_muted}; }}
     QPushButton[pill="small"]::menu-indicator {{ image: none; width: 0; }}
 
     /* a light pill that groups a label with its control (stepper, slider) */
     QFrame[pill="group"] {{
-        background: {p.light}; border-radius: {r_pill}px;
+        background: {p.active}; border-radius: {r_pill}px;
         min-height: {m.pill_h}px; max-height: {m.pill_h}px;
     }}
-    QFrame[pill="group"] QLabel {{ color: {p.text_on_light}; background: transparent; }}
+    QFrame[pill="group"] QLabel {{ color: {p.active_text}; background: transparent; }}
+    QFrame[pill="group"] QLabel:disabled {{ color: {p.muted}; }}
     QFrame[pill="group"] QToolButton {{
-        background: {p.light}; color: {p.text_on_light}; border: none;
+        background: {p.active}; color: {p.active_text}; border: none;
         border-radius: {m.px(10)}px; min-width: {m.px(20)}px; max-width: {m.px(20)}px;
         min-height: {m.px(20)}px; max-height: {m.px(20)}px; font-size: {m.pt(15)}px;
     }}
-    QFrame[pill="group"] QToolButton:hover {{ background: {p.card}; color: {p.text_on_dark}; }}
-    QFrame[pill="group"] QToolButton:disabled {{ color: {p.mid}; }}
-    /* a number box inside a light pill: flat, no arrows (type or scroll) */
-    QFrame[pill="group"] QSpinBox {{
-        background: transparent; color: {p.text_on_light}; border: none;
-        padding: 0; min-height: {m.px(20)}px; min-width: {m.px(34)}px;
-    }}
-    QFrame[pill="group"] QSpinBox::up-button, QFrame[pill="group"] QSpinBox::down-button {{
-        width: 0; border: none;
-    }}
+    QFrame[pill="group"] QToolButton:hover {{ background: {p.button}; color: {p.button_text}; }}
+    QFrame[pill="group"] QToolButton:disabled {{ color: {p.muted}; }}
 
-    /* ---- slider: grey track, round light handle ---- */
+    /* ---- slider: track with a round handle ---- */
     QSlider::groove:horizontal {{
         background: {p.mid}; height: {m.px(8)}px; border-radius: {m.px(4)}px;
     }}
     QSlider::handle:horizontal {{
-        background: {p.card}; width: {m.px(16)}px; height: {m.px(16)}px;
+        background: {p.button}; width: {m.px(16)}px; height: {m.px(16)}px;
         margin: -{m.px(4)}px 0; border-radius: {m.px(8)}px;
     }}
-    QSlider::handle:horizontal:hover {{ background: {p.inset}; }}
+    QSlider::handle:horizontal:hover {{ background: {p.button_hi}; }}
 
     /* ---- viewport tabs: rounded on top only ---- */
     QPushButton[tab="true"] {{
-        background: {p.card}; color: {p.text_on_dark}; border: none;
+        background: {p.button}; color: {p.button_text}; border: none;
         border-top-left-radius: {m.px(22)}px; border-top-right-radius: {m.px(22)}px;
         min-height: {m.tab_h}px; max-height: {m.tab_h}px;
         padding: 0 {m.px(16)}px; font-size: {m.pt(19)}px;
     }}
-    QPushButton[tab="true"]:checked {{ background: {p.light}; color: {p.text_on_light}; }}
-    QPushButton[tab="true"]:hover:!checked {{ background: {p.inset}; }}
+    QPushButton[tab="true"]:checked {{ background: {p.active}; color: {p.active_text}; }}
+    QPushButton[tab="true"]:hover:!checked {{ background: {p.button_hi}; }}
+
+    /* ---- text ---- */
+    QLabel {{ color: {p.text}; background: transparent; }}
+    QLabel[role="title"] {{ font-size: {m.pt(20)}px; }}
+    QLabel[role="small"] {{ font-size: {m.pt(11)}px; }}
+    QLabel[role="hex"] {{ font-size: {m.pt(20)}px; }}
+    QLabel[role="letter"] {{ font-family: "{FONT_LETTER}"; font-size: {m.pt(22)}px; }}
+    QLabel[role="status"] {{ font-size: {m.pt(15)}px; }}
+    QLabel[role="dialog-title"] {{ font-size: {m.pt(16)}px; }}
+    QLabel[role="hint"] {{ color: {p.hint}; font-size: {m.pt(16)}px; }}
 
     /* ---- cards ---- */
-    QFrame[card="dark"] {{
-        border-radius: {m.card_radius}px; background: {p.card};
-    }}
-    QFrame[card="selected"] {{
-        border-radius: {m.card_radius}px; background: {p.light};
-    }}
+    QFrame[card="dark"] {{ border-radius: {m.card_radius}px; background: {p.card}; }}
+    QFrame[card="selected"] {{ border-radius: {m.card_radius}px; background: {p.sel_card}; }}
+    QFrame[card="dark"] QLabel {{ color: {p.card_text}; }}
+    QFrame[card="selected"] QLabel {{ color: {p.sel_text}; }}
     /* Pills inside a card. Qt draws square corners when a radius is more
        than half the height, so each radius comes from its own height. */
     QFrame[card="name"], QFrame[card="coverage"], QFrame[card="tray"] {{
@@ -322,25 +359,12 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     QFrame[card="coverage"] {{ border-radius: {m.coverage_h // 2}px; }}
     QFrame[card="tray"] {{ border-radius: {m.tray_h // 2}px; }}
     QFrame[card="selected"] QFrame[card="name"], QFrame[card="selected"] QFrame[card="coverage"],
-    QFrame[card="selected"] QFrame[card="tray"] {{ background: {p.select_pill}; }}
-    /* containers on the window: the sidebar and the viewport's surround */
-    QFrame[card="panel"] {{ background: {p.panel}; border-radius: {m.card_radius}px; }}
+    QFrame[card="selected"] QFrame[card="tray"] {{ background: {p.sel_pill}; }}
     /* shows only in the gap between views, as the divider line */
     QFrame[card="views"] {{ background: {p.mid}; }}
     QFrame[bar="status"] {{ background: {p.panel}; }}
 
-    /* ---- text ---- */
-    QLabel {{ color: {p.text_on_dark}; background: transparent; }}
-    QLabel[role="title"] {{ font-size: {m.pt(20)}px; }}
-    QLabel[role="small"] {{ font-size: {m.pt(11)}px; }}
-    QLabel[role="hex"] {{ font-size: {m.pt(20)}px; }}
-    QLabel[role="letter"] {{ font-family: "{FONT_LETTER}"; font-size: {m.pt(22)}px; }}
-    QFrame[card="selected"] QLabel {{ color: {p.text_on_light}; }}
-    QLabel[role="status"] {{ color: {p.text_on_light}; font-size: {m.pt(15)}px; }}
-    QLabel[role="hint"] {{ color: {p.mid}; font-size: {m.pt(16)}px; }}
-    QMainWindow[theme="dark"] QLabel[role="status"] {{ color: {p.text_on_dark}; }}
-
-    /* ---- scroll areas and scrollbars: thin rounded grey bars ---- */
+    /* ---- scroll areas and scrollbars: thin rounded bars ---- */
     QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; border: none; }}
     QScrollBar:vertical {{
         background: transparent; width: {m.px(8)}px; margin: {m.card_radius}px 0;
@@ -354,33 +378,37 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
     QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
-    /* ---- menus (File / Edit / Help, Merge Channel, swatch menu) ---- */
+    /* ---- menus: widgets.RoundMenu makes the window itself see-through, so
+       these rounded corners really show ---- */
     QMenu {{
-        background: {p.card}; color: {p.text_on_dark}; border: none;
-        border-radius: {m.px(12)}px; padding: {m.px(6)}px;
+        background: {p.button}; color: {p.button_text}; border: none;
+        border-radius: {m.px(16)}px; padding: {m.px(7)}px;
     }}
-    QMenu::item {{ padding: {m.px(6)}px {m.px(18)}px; border-radius: {m.px(8)}px; }}
-    QMenu::item:selected {{ background: {p.light}; color: {p.text_on_light}; }}
-    QMenu::item:disabled {{ color: {p.text_muted}; }}
-    QMenu::separator {{ height: 1px; background: {p.inset}; margin: {m.px(4)}px {m.px(8)}px; }}
+    QMenu::item {{
+        padding: {m.px(6)}px {m.px(18)}px; border-radius: {(m.pt(13) + m.px(12)) // 2}px;
+    }}
+    QMenu::item:selected {{ background: {p.active}; color: {p.active_text}; }}
+    QMenu::item:disabled {{ color: {p.muted}; background: transparent; }}
+    QMenu::separator {{ height: 1px; background: {p.button_hi}; margin: {m.px(4)}px {m.px(8)}px; }}
 
-    /* ---- dialogs ---- */
-    QDialog QLabel {{ color: {p.text_on_light}; }}
-    QMainWindow[theme="dark"] QDialog QLabel, QDialog[theme="dark"] QLabel {{ color: {p.text_on_dark}; }}
-    QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit {{
-        background: {p.card}; color: {p.text_on_dark}; border: none;
-        border-radius: {m.px(10)}px; padding: {m.px(4)}px {m.px(10)}px;
-        min-height: {m.px(26)}px;
+    /* ---- input fields ---- */
+    QSpinBox, QLineEdit {{
+        background: {p.card}; color: {p.card_text}; border: none;
+        border-radius: {m.field_h // 2}px; padding: 0 {m.px(12)}px;
+        min-height: {m.field_h}px; max-height: {m.field_h}px;
+        selection-background-color: {p.accent};
     }}
-    QComboBox QAbstractItemView {{
-        background: {p.card}; color: {p.text_on_dark};
-        selection-background-color: {p.light}; selection-color: {p.text_on_light};
+    QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: none; }}
+    /* inside a light pill the box is see-through */
+    QFrame[pill="group"] QSpinBox {{
+        background: transparent; color: {p.active_text}; padding: 0; min-width: {m.px(34)}px;
+        min-height: {m.px(20)}px; max-height: {m.px(20)}px;
     }}
     QProgressBar {{
         background: {p.mid}; border: none; border-radius: {m.px(6)}px;
-        height: {m.px(12)}px; text-align: center; color: {p.text_on_light};
+        min-height: {m.px(12)}px; max-height: {m.px(12)}px;
     }}
-    QProgressBar::chunk {{ background: {p.card}; border-radius: {m.px(6)}px; }}
-    QCheckBox {{ color: {p.text_on_light}; spacing: {m.px(8)}px; }}
-    QDialog[theme="dark"] QCheckBox {{ color: {p.text_on_dark}; }}
+    QProgressBar::chunk {{ background: {p.accent}; border-radius: {m.px(6)}px; }}
+    QCheckBox {{ color: {p.text}; spacing: {m.px(10)}px; }}
+    QCheckBox:disabled {{ color: {p.muted}; }}
     """

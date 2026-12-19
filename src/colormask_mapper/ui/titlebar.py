@@ -67,7 +67,7 @@ class WindowButton(QAbstractButton):
 
     def set_look(self, m: Metrics, pal: Palette) -> None:
         self._circle = m.px(20)
-        self._dark, self._light = QColor(pal.card), QColor(pal.text_on_dark)
+        self._dark, self._light = QColor(pal.button), QColor(pal.button_text)
         self.setFixedSize(m.px(28), m.px(32))
         self.update()
 
@@ -139,7 +139,7 @@ class TitleBar(QFrame):
         self.row.setSpacing(m.px(2))
         for b in self.buttons:
             b.set_look(m, pal)
-        W.add_shadow(self, m, pal.shadow)
+        W.add_shadow(self, m, pal.shadow, dx=0)
         self.raise_()                           # its shadow falls on what's below
 
     def toggle_maximized(self) -> None:

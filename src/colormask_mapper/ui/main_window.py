@@ -42,15 +42,15 @@ import numpy as np
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import (QAction, QCloseEvent, QGuiApplication, QKeySequence, QResizeEvent,
                            QShowEvent)
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                               QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLineEdit,
-                               QMainWindow, QMenu, QMessageBox, QPushButton, QSpinBox, QToolButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMenu,
+                               QPushButton, QSpinBox, QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, palette, updater
 from ..core import IMAGE_FORMATS, MAX_GROUPS, ColorMaskProject, Settings
+from . import theme
 from . import widgets as W
 from .channel_panel import ChannelPanel
+from .dialogs import ExportDialog, choose, inform
 from .preferences import Prefs, PreferencesDialog
 from .theme import build_stylesheet
 from .titlebar import TitleBar, native_frame_for
@@ -113,57 +113,6 @@ def render_views(r: RenderInput) -> dict:
         dim[..., 3] = np.where(others, 170, 0)        # darken everything else
         out["overlay"] = array_to_qimage(dim)
     return out
-
-
-# ---------------------------------------------------------------------------
-# Small dialogs
-# ---------------------------------------------------------------------------
-
-class ExportDialog(QDialog):
-    """Folder, file type, and the optional extras for File > Export."""
-
-    def __init__(self, folder: str, fmt: str, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setWindowTitle("Export")
-        self.folder = QLineEdit(folder)
-        browse = W.pill("Browse...")
-        browse.clicked.connect(self._browse)
-        folder_row = QHBoxLayout()
-        folder_row.addWidget(self.folder, 1)
-        folder_row.addWidget(browse)
-        self.fmt = QComboBox()
-        self.fmt.addItems([f.upper() for f in IMAGE_FORMATS])
-        self.fmt.setCurrentText(fmt.upper())
-        self.fmt.setToolTip("All types are lossless. JPG isn't offered: it blurs the hard "
-                            "edges between channels into colors the material reads wrong.")
-        self.rle = QCheckBox("Compress TGA (RLE, still lossless)")
-        self.recon = QCheckBox("Also save the reconstruction preview")
-        self.recon.setChecked(True)
-        self.fmt.currentTextChanged.connect(lambda t: self.rle.setEnabled(t == "TGA"))
-        self.rle.setEnabled(fmt == "tga")
-        form = QFormLayout()
-        form.addRow("Folder", folder_row)
-        form.addRow("Image type", self.fmt)
-        form.addRow("", self.rle)
-        form.addRow("", self.recon)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
-                                   QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Export")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        lay = QVBoxLayout(self)
-        lay.addLayout(form)
-        lay.addWidget(buttons)
-        self.resize(560, self.sizeHint().height())
-
-    def _browse(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Export to folder", self.folder.text())
-        if path:
-            self.folder.setText(path)
-
-    def values(self) -> tuple[str, str, bool, bool]:
-        return (self.folder.text().strip(), self.fmt.currentText().lower(),
-                self.rle.isChecked(), self.recon.isChecked())
 
 
 class _UpdateSignals(QObject):
@@ -246,7 +195,7 @@ class MainWindow(QMainWindow):
         return act
 
     def _build_menu_pills(self) -> None:
-        file_menu, edit_menu, help_menu = QMenu(self), QMenu(self), QMenu(self)
+        file_menu, edit_menu, help_menu = (W.RoundMenu(self) for _ in range(3))
         self.act_open = self._action(file_menu, "Import image...", self.open_image_dialog, "Ctrl+O")
         self.act_load = self._action(file_menu, "Load project...", self.load_project_dialog)
         self.act_export = self._action(file_menu, "Export...", self.export_dialog, "Ctrl+S")
@@ -275,13 +224,14 @@ class MainWindow(QMainWindow):
 
     def _build_body(self) -> None:
         """The sidebar and the viewport container, with a splitter between."""
-        self.sidebar = W.card("panel")
+        self.sidebar = W.InsetPanel()
         self.side_col = QVBoxLayout(self.sidebar)
         self.side_col.addWidget(self.channels)
         self.sidebar_corners = W.CornerOverlay(self.sidebar)
 
-        self.view_card = W.card("panel")
+        self.view_card = QWidget()                # no background of its own: the window shows
         self.view_col = QVBoxLayout(self.view_card)
+        self.view_col.setContentsMargins(0, 0, 0, 0)
         self.view_col.setSpacing(0)
         self.view_col.addLayout(self._build_tabs())
         self.viewport = ViewportArea(list(TABS))
@@ -427,18 +377,19 @@ class MainWindow(QMainWindow):
     def apply_preferences(self) -> None:
         """(Re)build the stylesheet from the preferences and resize things."""
         pal, m = self.prefs.palette(), self.prefs.metrics()
-        self.setProperty("theme", self.prefs.theme)
+        theme.set_current(pal, m)
         app = QApplication.instance()
         if isinstance(app, QApplication):
             app.setStyleSheet(build_stylesheet(pal, m))
         gap = m.px(24)
         self.body.setContentsMargins(gap, m.px(18), gap, m.px(20))
         self.splitter.setHandleWidth(m.px(22))
-        pad = m.px(17)
-        self.view_col.setContentsMargins(pad, pad, pad, pad)
+        for b in self.tab_buttons.values():      # the design's soft shadow to the right
+            W.add_shadow(b, m, "#26000000", dx=3, dy=0)
         self.status_row.setContentsMargins(gap, m.px(4), gap, m.px(4))
         self.status_bar.setMinimumHeight(m.status_h)
         self.side_col.setContentsMargins(0, 0, m.px(5), 0)    # scrollbar clear of the edge
+        self.sidebar.apply_theme()
         self.sidebar_corners.set_look(pal.window, m)
         self.viewport.apply_metrics(m, pal)
         for g in (self.alpha_group, self.k_stepper, self.detail):
@@ -449,9 +400,7 @@ class MainWindow(QMainWindow):
         W.restyle(self)
 
     def preferences_dialog(self) -> None:
-        dlg = PreferencesDialog(self.prefs, self.apply_preferences, self)
-        dlg.setProperty("theme", self.prefs.theme)
-        dlg.exec()
+        PreferencesDialog(self.prefs, self.apply_preferences, self).exec()
 
     # ------------------------------------------------------------- status --
 
@@ -480,7 +429,7 @@ class MainWindow(QMainWindow):
 
     def _job_failed(self, what: str):
         def handler(exc: Exception) -> None:
-            QMessageBox.critical(self, APP_NAME, f"{what} failed:\n{exc}")
+            inform(self, APP_NAME, f"{what} failed:\n{exc}")
             self.set_status(self._project_status())
         return handler
 
@@ -625,7 +574,7 @@ class MainWindow(QMainWindow):
 
     def load_project_dialog(self) -> None:
         if not self.project:
-            QMessageBox.information(self, APP_NAME, "Import the image first, then load its project.")
+            inform(self, APP_NAME, "Import the image first, then load its project.")
             return
         path, _ = QFileDialog.getOpenFileName(self, "Load project", self._start_dir(),
                                               "ColorMask projects (*.cmproj.json);;All files (*.*)")
@@ -636,7 +585,7 @@ class MainWindow(QMainWindow):
             missing = self.project.apply_project(path)
         except Exception as exc:
             self.undo_stack.pop()
-            QMessageBox.critical(self, APP_NAME, f"Could not load the project:\n{exc}")
+            inform(self, APP_NAME, f"Could not load the project:\n{exc}")
             return
         self.selected = None
         self.refresh()
@@ -648,8 +597,7 @@ class MainWindow(QMainWindow):
         if p is None:
             return
         dlg = ExportDialog(self._start_dir(), p.settings.image_format, self)
-        dlg.setProperty("theme", self.prefs.theme)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
+        if dlg.exec() != ExportDialog.DialogCode.Accepted:
             return
         folder, fmt, rle, recon = dlg.values()
         if not folder:
@@ -783,13 +731,13 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------- help ----
 
     def show_help(self) -> None:
-        QMessageBox.information(self, "How to use", HELP_TEXT)
+        inform(self, "How to use", HELP_TEXT)
 
     def show_about(self) -> None:
-        QMessageBox.about(self, f"About {APP_NAME}",
-                          f"{APP_NAME} {__version__}\n\nConverts textures into 8-color RGBCMYWK "
-                          "material-ID masks for Unreal Engine.\n\nFonts: Roboto and Reem Kufi "
-                          "(SIL Open Font License). GUI: Qt for Python (LGPL).")
+        inform(self, f"About {APP_NAME}",
+               f"{APP_NAME} {__version__}\n\nConverts textures into 8-color RGBCMYWK "
+               "material-ID masks for Unreal Engine.\n\nFonts: Roboto and Reem Kufi "
+               "(SIL Open Font License). GUI: Qt for Python (LGPL).")
 
     # ----------------------------------------------------------- updates ---
 
@@ -810,7 +758,7 @@ class MainWindow(QMainWindow):
     def _on_update_result(self, payload) -> None:
         info, quiet = payload
         if isinstance(info, Exception):
-            QMessageBox.warning(self, APP_NAME, f"Could not check for updates:\n{info}")
+            inform(self, APP_NAME, f"Could not check for updates:\n{info}")
             return
         self.update_info = info
         self.update_pill.setProperty("attention", info is not None)
@@ -820,16 +768,16 @@ class MainWindow(QMainWindow):
             if not quiet:
                 self.on_update_clicked()
         elif not quiet:
-            QMessageBox.information(self, APP_NAME, f"You're up to date ({__version__}).")
+            inform(self, APP_NAME, f"You're up to date ({__version__}).")
 
     def on_update_clicked(self) -> None:
         if self.update_info is None:
             self.check_updates(quiet=False)
             return
-        answer = QMessageBox.question(
-            self, APP_NAME, f"Version {self.update_info.latest_version} is available "
-                            f"(you have {__version__}).\n\nOpen the download page?")
-        if answer == QMessageBox.StandardButton.Yes:
+        answer = choose(self, "Update", f"Version {self.update_info.latest_version} is available "
+                                        f"(you have {__version__}).\n\nOpen the download page?",
+                        ["Not now", "Open page"])
+        if answer == "Open page":
             webbrowser.open(self.update_info.url)
 
     def closeEvent(self, event: QCloseEvent) -> None:

@@ -28,10 +28,11 @@ from PySide6.QtCore import (QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSi
                             Signal)
 from PySide6.QtGui import (QColor, QEnterEvent, QFont, QIcon, QMouseEvent, QPainter, QPaintEvent,
                            QPainterPath, QPen, QPixmap, QResizeEvent)
-from PySide6.QtWidgets import (QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QLayout,
-                               QLayoutItem, QPushButton, QScrollArea, QSizePolicy, QSlider,
-                               QSplitter, QSplitterHandle, QToolButton, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
+                               QLayout, QLayoutItem, QMenu, QPushButton, QScrollArea, QSizePolicy,
+                               QSlider, QSplitter, QSplitterHandle, QToolButton, QWidget)
 
+from . import theme
 from .theme import FONT_UI, Metrics
 
 
@@ -156,11 +157,12 @@ def label(text: str = "", role: str = "") -> QLabel:
     return lab
 
 
-def add_shadow(widget: QWidget, metrics: Metrics, color: str = "#40000000") -> None:
+def add_shadow(widget: QWidget, metrics: Metrics, color: str = "#40000000",
+               dx: float = 3, dy: float = 3) -> None:
     """The design's soft drop shadow: offset 5,5 blur 12 at design scale."""
     effect = QGraphicsDropShadowEffect(widget)
     effect.setBlurRadius(metrics.px(14))
-    effect.setOffset(metrics.px(3), metrics.px(3))
+    effect.setOffset(metrics.px(dx) if dx else 0, metrics.px(dy) if dy else 0)
     effect.setColor(QColor(color))
     widget.setGraphicsEffect(effect)
 
@@ -170,6 +172,124 @@ def card(kind: str = "dark") -> QFrame:
     f = QFrame()
     f.setProperty("card", kind)
     return f
+
+
+class RoundMenu(QMenu):
+    """A popup menu with really rounded corners.
+
+    A menu is its own small window, and windows are rectangles: with only a
+    ``border-radius`` in the stylesheet, the window's square corners would
+    still show. So the window is made see-through and frameless, and the
+    stylesheet paints the rounded shape onto it.
+    """
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint |
+                            Qt.WindowType.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+    def show_below(self, anchor: QWidget) -> None:
+        """Open under ``anchor`` and wait until something is picked."""
+        self.exec(anchor.mapToGlobal(QPoint(0, anchor.height() + 4)))
+
+
+class PillSelect(QPushButton):
+    """A dropdown: a pill showing the current choice, opening a RoundMenu.
+
+    Replaces ``QComboBox``, whose button and list can't both be fully
+    rounded. It has the same basic methods, so it's used the same way.
+    """
+
+    currentTextChanged = Signal(str)
+
+    def __init__(self, items: list[str], current: str = "", parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setProperty("pill", "dark")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)    # arrow after the text
+        self._items = list(items)
+        self._current = current if current in items else items[0]
+        self.clicked.connect(self._open)
+        self.refresh()
+
+    def items(self) -> list[str]:
+        return list(self._items)
+
+    def currentText(self) -> str:
+        return self._current
+
+    def currentIndex(self) -> int:
+        return self._items.index(self._current)
+
+    def setCurrentText(self, text: str) -> None:
+        if text in self._items and text != self._current:
+            self._current = text
+            self.refresh()
+            self.currentTextChanged.emit(text)
+
+    def refresh(self) -> None:
+        """Show the current choice, in the current theme's colors."""
+        pal, m = theme.current()
+        self.setText(self._current)
+        self.setIcon(chevron_icon(m.px(14), pal.button_text, pal.button, gap=m.px(7)))
+        self.setIconSize(QSize(m.px(14) + m.px(7), m.px(14)))
+
+    def _open(self) -> None:
+        menu = RoundMenu(self)
+        menu.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        menu.setMinimumWidth(self.width())
+        for text in self._items:
+            act = menu.addAction(text)
+            act.setCheckable(True)
+            act.setChecked(text == self._current)
+            act.triggered.connect(lambda _c=False, t=text: self.setCurrentText(t))
+        menu.show_below(self)
+
+
+class Toggle(QCheckBox):
+    """A check box drawn as a rounded on/off switch, with its text beside it."""
+
+    def __init__(self, text: str = "", checked: bool = False, tooltip: str = "",
+                 parent: QWidget | None = None):
+        super().__init__(text, parent)
+        self.setChecked(checked)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(tooltip)
+
+    def _sizes(self) -> tuple[int, int, int]:
+        m = theme.current()[1]
+        return m.px(36), m.px(20), m.px(10)      # switch width, height, gap to the text
+
+    def sizeHint(self) -> QSize:
+        w, h, gap = self._sizes()
+        fm = self.fontMetrics()
+        return QSize(w + gap + fm.horizontalAdvance(self.text()) + 2, max(h, fm.height()) + 4)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def hitButton(self, pos: QPoint) -> bool:
+        return self.rect().contains(pos)         # the text toggles it too
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        pal, _m = theme.current()
+        w, h, gap = self._sizes()
+        on, enabled = self.isChecked(), self.isEnabled()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        top = (self.height() - h) / 2
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(pal.accent if on and enabled else pal.mid))
+        p.drawRoundedRect(QRectF(0, top, w, h), h / 2, h / 2)
+        d = h - 6
+        p.setBrush(QColor("#ffffff") if enabled else QColor(pal.panel))
+        p.drawEllipse(QRectF(w - d - 3 if on else 3, top + 3, d, d))
+        p.setPen(QColor(pal.text if enabled else pal.muted))
+        p.setFont(self.font())
+        p.drawText(QRectF(w + gap, 0, self.width() - w - gap, self.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
+        p.end()
 
 
 class PillGroup(QFrame):
@@ -189,14 +309,20 @@ class PillGroup(QFrame):
 
 
 class Stepper(PillGroup):
-    """``Label: (-) value (+)`` inside a light pill. Emits ``valueChanged``."""
+    """``Label: (-) value (+)`` inside a light pill. Emits ``valueChanged``.
+
+    ``step`` is how much one click changes; ``suffix`` is shown after the
+    number (e.g. " %").
+    """
 
     valueChanged = Signal(int)
 
     def __init__(self, text: str, minimum: int, maximum: int, value: int,
-                 tooltip: str = "", parent: QWidget | None = None):
+                 tooltip: str = "", parent: QWidget | None = None, step: int = 1,
+                 suffix: str = ""):
         super().__init__(text, parent)
         self._min, self._max, self._value = minimum, maximum, value
+        self._suffix = suffix
         self.minus = QToolButton()
         self.minus.setText("\u2212")          # a real minus sign, wider than "-"
         self.plus = QToolButton()
@@ -205,8 +331,8 @@ class Stepper(PillGroup):
         self.value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         for w in (self.minus, self.value_label, self.plus):
             self.row.addWidget(w)
-        self.minus.clicked.connect(lambda: self.setValue(self._value - 1, emit=True))
-        self.plus.clicked.connect(lambda: self.setValue(self._value + 1, emit=True))
+        self.minus.clicked.connect(lambda: self.setValue(self._value - step, emit=True))
+        self.plus.clicked.connect(lambda: self.setValue(self._value + step, emit=True))
         if tooltip:
             self.setToolTip(tooltip)
         self._sync()
@@ -223,7 +349,7 @@ class Stepper(PillGroup):
             self.valueChanged.emit(value)
 
     def _sync(self) -> None:
-        self.value_label.setText(str(self._value))
+        self.value_label.setText(f"{self._value}{self._suffix}")
         self.minus.setEnabled(self._value > self._min)
         self.plus.setEnabled(self._value < self._max)
 
@@ -280,11 +406,13 @@ class ColorDot(QWidget):
     """A round color swatch (or the channel-letter badge, with ``text``).
 
     Emits ``clicked(modifiers)`` on a left click, so the receiver can tell a
-    plain click from Shift+click, and ``hovered(bool)`` when the mouse enters
-    or leaves (used for the enlarged swatch preview).
+    plain click from Shift+click, ``menuRequested`` on a right click, and
+    ``hovered(bool)`` when the mouse enters or leaves (used for the enlarged
+    swatch preview).
     """
 
     clicked = Signal(object)        # Qt.KeyboardModifier flags
+    menuRequested = Signal()
     hovered = Signal(bool)
 
     def __init__(self, color: str | QColor, size: int, text: str = "",
@@ -346,10 +474,20 @@ class ColorDot(QWidget):
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, self._text)
         p.end()
 
+    # A widget that doesn't *accept* a mouse event passes it on to the widget
+    # behind it. A dot keeps its clicks to itself; otherwise the channel card
+    # behind it would be selected as well.
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        event.accept()
+
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+        event.accept()
+        if not self.rect().contains(event.position().toPoint()):
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit(event.modifiers())
-        super().mouseReleaseEvent(event)
+        elif event.button() == Qt.MouseButton.RightButton:
+            self.menuRequested.emit()
 
     def enterEvent(self, event: QEnterEvent) -> None:
         self.hovered.emit(True)
@@ -542,6 +680,62 @@ class SwatchTray(QScrollArea):
             event.ignore()                   # let the channel list scroll instead
 
 
+def paint_inner_shadow(p: QPainter, shape: QPainterPath, offset: float, blur: float,
+                       strength: int = 64) -> None:
+    """A soft shadow along the inside of ``shape``'s top and left edges, as if
+    the shape were cut into the surface.
+
+    ``offset`` is how far the shadow reaches, ``blur`` how wide its soft end
+    is, ``strength`` its darkness (64 of 255 = the design's 25% black). Many
+    faint layers, each reaching a little further, add up to the blur.
+    """
+    layers = max(1, round(blur * 1.5))
+    faint = QColor(0, 0, 0, max(1, round(strength / layers)))
+    for i in range(layers):
+        reach = offset - blur / 2 + (i + 0.5) * blur / layers
+        if reach > 0:
+            p.fillPath(shape.subtracted(shape.translated(reach, reach)), faint)
+
+
+class InsetPanel(QFrame):
+    """A rounded container that looks sunk into the window (inner shadow).
+
+    The shadow is part of the background, so it's *behind* whatever the
+    panel holds and never darkens it.
+    """
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._cache: QPixmap | None = None
+
+    def apply_theme(self) -> None:
+        self._cache = None
+        self.update()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        self._cache = None
+        super().resizeEvent(event)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        ratio = self.devicePixelRatioF()
+        if self._cache is None or self._cache.devicePixelRatio() != ratio:
+            pal, m = theme.current()
+            pix = QPixmap(self.size() * ratio)
+            pix.setDevicePixelRatio(ratio)
+            pix.fill(Qt.GlobalColor.transparent)
+            q = QPainter(pix)
+            q.setRenderHint(QPainter.RenderHint.Antialiasing)
+            shape = QPainterPath()
+            shape.addRoundedRect(QRectF(self.rect()), m.card_radius, m.card_radius)
+            q.fillPath(shape, QColor(pal.panel))
+            paint_inner_shadow(q, shape, m.px(3), m.px(7))
+            q.end()
+            self._cache = pix
+        p = QPainter(self)
+        p.drawPixmap(0, 0, self._cache)
+        p.end()
+
+
 class CornerOverlay(QWidget):
     """Gives a container smooth rounded corners, on top of whatever is in it.
 
@@ -559,13 +753,15 @@ class CornerOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._parent = parent
         self._square, self._shadow = square_top_right, inner_shadow
-        self._color, self._radius, self._depth = QColor("#000000"), 20, 12
+        self._color, self._radius = QColor("#000000"), 20
+        self._offset, self._blur = 9, 7
         self._cache: QPixmap | None = None     # redrawn only when the size or look changes
         parent.installEventFilter(self)
 
     def set_look(self, color: str, metrics: Metrics) -> None:
         self._color = QColor(color)
-        self._radius, self._depth = metrics.card_radius, metrics.px(13)
+        self._radius = metrics.card_radius
+        self._offset, self._blur = metrics.px(9), metrics.px(7)
         self._cache = None
         self.update()
 
@@ -598,10 +794,7 @@ class CornerOverlay(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         shape = self._shape()
         if self._shadow:
-            # Many faint layers, each shifted a little further, add up to a blur.
-            faint = QColor(0, 0, 0, max(1, 64 // self._depth))
-            for k in range(1, self._depth + 1):
-                p.fillPath(shape.subtracted(shape.translated(k, k)), faint)
+            paint_inner_shadow(p, shape, self._offset, self._blur)
         outside = QPainterPath()
         outside.addRect(QRectF(self.rect()))
         p.fillPath(outside.subtracted(shape), self._color)

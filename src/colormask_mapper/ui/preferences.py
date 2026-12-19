@@ -12,11 +12,12 @@ from __future__ import annotations
 from typing import Callable
 
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QSpinBox,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import QWidget
 
 from ..core import IMAGE_FORMATS
+from .dialogs import AppDialog, form_grid
 from .theme import THEMES, Metrics, Palette
+from .widgets import PillSelect, Stepper
 
 ORG = APP = "ColorMaskMapper"
 
@@ -48,8 +49,8 @@ class Prefs:
     # -- look ---------------------------------------------------------------
     @property
     def theme(self) -> str:
-        value = str(self._get("theme", "light"))
-        return value if value in THEMES else "light"
+        value = str(self._get("theme", "dark"))
+        return value if value in THEMES else "dark"
 
     @theme.setter
     def theme(self, value: str) -> None:
@@ -106,60 +107,43 @@ class Prefs:
         self.store.setValue("last_dir", value)
 
 
-class PreferencesDialog(QDialog):
+class PreferencesDialog(AppDialog):
     """Edit the preferences. Changes are applied live (``on_change``) and
     kept on OK; Cancel restores the values the dialog started with."""
 
     def __init__(self, prefs: Prefs, on_change: Callable[[], None],
                  parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setWindowTitle("Preferences")
+        super().__init__("Preferences", parent)
         self.prefs = prefs
         self.on_change = on_change
         self._start = (prefs.theme, prefs.font_percent, prefs.ui_percent, prefs.export_format)
 
-        self.theme_box = QComboBox()
-        self.theme_box.addItems(["Light", "Dark"])
-        self.theme_box.setCurrentIndex(0 if prefs.theme == "light" else 1)
-        self.font_box = QSpinBox()
-        self.font_box.setRange(70, 200)
-        self.font_box.setSingleStep(10)
-        self.font_box.setSuffix(" %")
-        self.font_box.setValue(prefs.font_percent)
-        self.ui_box = QSpinBox()
-        self.ui_box.setRange(60, 200)
-        self.ui_box.setSingleStep(10)
-        self.ui_box.setSuffix(" %")
-        self.ui_box.setValue(prefs.ui_percent)
-        self.fmt_box = QComboBox()
-        self.fmt_box.addItems([f.upper() for f in IMAGE_FORMATS])
-        self.fmt_box.setCurrentText(prefs.export_format.upper())
+        self.theme_box = PillSelect(["Dark", "Light"], prefs.theme.capitalize())
+        self.font_box = Stepper("", 70, 200, prefs.font_percent, step=10, suffix=" %")
+        self.ui_box = Stepper("", 60, 200, prefs.ui_percent, step=10, suffix=" %")
+        self.fmt_box = PillSelect([f.upper() for f in IMAGE_FORMATS], prefs.export_format.upper())
+        for b in (self.theme_box, self.fmt_box):
+            b.setAutoDefault(False)
+        self.body.addLayout(form_grid([("Theme", self.theme_box), ("Text size", self.font_box),
+                                       ("UI size (zoom)", self.ui_box),
+                                       ("Default export type", self.fmt_box)]))
+        self.add_buttons()
 
-        form = QFormLayout()
-        form.addRow("Theme", self.theme_box)
-        form.addRow("Font size", self.font_box)
-        form.addRow("UI size (zoom)", self.ui_box)
-        form.addRow("Default export type", self.fmt_box)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
-                                   QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        lay = QVBoxLayout(self)
-        lay.addLayout(form)
-        lay.addWidget(buttons)
-
-        self.theme_box.currentIndexChanged.connect(self._apply)
-        # editingFinished / valueChanged: spin boxes apply as you click the arrows.
+        self.theme_box.currentTextChanged.connect(self._apply)
         self.font_box.valueChanged.connect(self._apply)
         self.ui_box.valueChanged.connect(self._apply)
         self.fmt_box.currentTextChanged.connect(self._apply)
 
     def _apply(self, *_args) -> None:
-        self.prefs.theme = "light" if self.theme_box.currentIndex() == 0 else "dark"
+        self.prefs.theme = self.theme_box.currentText().lower()
         self.prefs.font_percent = self.font_box.value()
         self.prefs.ui_percent = self.ui_box.value()
         self.prefs.export_format = self.fmt_box.currentText().lower()
         self.on_change()
+        self.apply_theme()                       # this window follows along
+        self.theme_box.refresh()
+        self.fmt_box.refresh()
+        self.adjustSize()
 
     def reject(self) -> None:
         theme, font, ui, fmt = self._start

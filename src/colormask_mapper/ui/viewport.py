@@ -349,7 +349,7 @@ class ViewportArea(QFrame):
 
     def apply_metrics(self, m: Metrics, palette: Palette) -> None:
         self.row.setSpacing(2)
-        self.corners.set_look(palette.panel, m)
+        self.corners.set_look(palette.window, m)
         for pane in self.panes.values():
             pane.apply_metrics(m, palette)
 

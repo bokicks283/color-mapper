@@ -27,11 +27,12 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QEnterEvent, QMouseEvent
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QMenu, QScrollArea, QSizePolicy,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QScrollArea, QSizePolicy, QVBoxLayout,
+                               QWidget)
 
 from .. import palette
 from ..core import MAX_GROUPS, ColorMaskProject
+from . import theme
 from . import widgets as W
 from .theme import FONT_LETTER, Metrics, Palette
 
@@ -166,6 +167,7 @@ class ChannelCard(QFrame):
         outer.addLayout(columns)
         outer.addWidget(self.tray_box)
         self._hovered = False
+        self._color_chevron()
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def _update_tray_bar(self) -> None:
@@ -188,7 +190,15 @@ class ChannelCard(QFrame):
             W.restyle(self)
             for child in self.findChildren(QWidget):
                 W.restyle(child)
+            self._color_chevron()
         self._update_tray_bar()
+
+    def _color_chevron(self) -> None:
+        """The round arrow on Merge Channel, in the card's current colors."""
+        pal, m = theme.current()
+        on = self.property("card") == "selected"
+        circle, arrow = (pal.sel_text, pal.sel_pill) if on else (pal.card_text, pal.inset)
+        self.merge.setIcon(W.chevron_icon(m.px(13), circle, arrow, gap=m.px(5)))
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -218,7 +228,7 @@ class ChannelPanel(QScrollArea):
         self.column.addStretch(1)
         self.setWidget(self.inner)
         self.rows: list[tuple[ChannelCard, HexCard]] = []
-        self.preview = W.SwatchPreview(metrics, pal.card, pal.text_on_dark)
+        self.preview = W.SwatchPreview(metrics, pal.button, pal.button_text)
         self._project: ColorMaskProject | None = None
         self._selected: int | None = None
 
@@ -229,7 +239,7 @@ class ChannelPanel(QScrollArea):
 
     def apply_theme(self, metrics: Metrics, pal: Palette) -> None:
         self.m, self.pal = metrics, pal
-        self.preview.apply_theme(metrics, pal.card, pal.text_on_dark)
+        self.preview.apply_theme(metrics, pal.button, pal.button_text)
         if self._project is not None:
             self.show_project(self._project, self._selected, force=True)
 
@@ -276,7 +286,6 @@ class ChannelPanel(QScrollArea):
         card.coverage.setText(f"Coverage: {info.coverage * 100:.2f}%")
         card.coverage_box.setToolTip(f"{info.pixel_count:,} pixels, {n} original color"
                                      f"{'s' * (n != 1)}")
-        card.merge.setIcon(W.chevron_icon(m.px(13), self.pal.light, self.pal.inset, gap=m.px(5)))
         card.split.setEnabled(project.num_groups < MAX_GROUPS and n > 1)
         if project.num_groups >= MAX_GROUPS:
             card.split.setToolTip("All 8 channels are in use: merge two first")
@@ -349,7 +358,7 @@ class ChannelPanel(QScrollArea):
         p = self._project
         if p is None:
             return
-        menu = QMenu(self)
+        menu = W.RoundMenu(self)
         for slot in palette.SLOT_KEYS:
             text = f"{slot}   {slot_title(slot)}"
             if slot in p.group_slot and p.group_slot[g] != slot:
@@ -358,25 +367,25 @@ class ChannelPanel(QScrollArea):
             act.setCheckable(True)
             act.setChecked(p.group_slot[g] == slot)
             act.triggered.connect(lambda _c=False, s=slot: self.slotRequested.emit(g, s))
-        menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+        menu.show_below(anchor)
 
     def _merge_menu(self, g: int, anchor: QWidget) -> None:
         p = self._project
         if p is None:
             return
-        menu = QMenu(self)
+        menu = W.RoundMenu(self)
         for other in range(p.num_groups):
             if other != g:
                 act = menu.addAction(f"Into {self._channel_label(other)}")
                 act.triggered.connect(lambda _c=False, o=other: self.mergeRequested.emit(g, o))
-        menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+        menu.show_below(anchor)
 
     def _swatch_menu(self, color_index: int, g: int, anchor: QWidget) -> None:
         p = self._project
         if p is None:
             return
         self.preview.hide()
-        menu = QMenu(self)
+        menu = W.RoundMenu(self)
         title = menu.addAction(f"Move #{palette.rgb_to_hex(p.colors[color_index])} to:")
         title.setEnabled(False)
         for other in range(p.num_groups):
@@ -388,4 +397,4 @@ class ChannelPanel(QScrollArea):
         new = menu.addAction("New channel")
         new.setEnabled(p.num_groups < MAX_GROUPS)
         new.triggered.connect(lambda _c=False: self.moveColorRequested.emit(color_index, -1))
-        menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+        menu.show_below(anchor)

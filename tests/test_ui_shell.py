@@ -52,22 +52,22 @@ def test_stylesheet_builds_for_both_themes_and_scales():
 
 def test_prefs_defaults_and_bad_values(prefs):
     assert (prefs.theme, prefs.font_percent, prefs.ui_percent, prefs.export_format) == \
-        ("light", 100, 100, "png")
+        ("dark", 100, 100, "png")
     prefs.store.setValue("theme", "purple")
     prefs.store.setValue("font_percent", "huge")
     prefs.store.setValue("ui_percent", 9999)
     prefs.store.setValue("export_format", "jpg")
     assert (prefs.theme, prefs.font_percent, prefs.ui_percent, prefs.export_format) == \
-        ("light", 100, 200, "png")
+        ("dark", 100, 200, "png")
 
 
 def test_prefs_round_trip(tmp_path):
     path = str(tmp_path / "p.ini")
     a = Prefs(QSettings(path, QSettings.Format.IniFormat))
-    a.theme, a.font_percent, a.export_format = "dark", 130, "tga"
+    a.theme, a.font_percent, a.export_format = "light", 130, "tga"
     a.store.sync()
     b = Prefs(QSettings(path, QSettings.Format.IniFormat))
-    assert (b.theme, b.font_percent, b.export_format) == ("dark", 130, "tga")
+    assert (b.theme, b.font_percent, b.export_format) == ("light", 130, "tga")
     assert b.metrics().font_scale == pytest.approx(1.3)
 
 
@@ -86,9 +86,9 @@ def test_last_tab_cannot_be_switched_off(window):
 
 def test_preferences_apply_live(window, prefs, app):
     before = app.styleSheet()
-    prefs.theme = "dark"
+    prefs.theme = "light"
     window.apply_preferences()
-    assert app.styleSheet() != before and theme.DARK.window in app.styleSheet()
+    assert app.styleSheet() != before and theme.LIGHT.window in app.styleSheet()
 
 
 def test_open_image_shows_fidelity(window, tmp_path, prefs, qtbot):
@@ -170,3 +170,62 @@ def test_window_buttons_work(window, qtbot):
     window.showNormal()
     bar.close_button.click()
     assert not window.isVisible()
+
+
+# ---------------------------------------------------------------------------
+# Menus, dropdowns and our own dialog windows
+# ---------------------------------------------------------------------------
+
+def corner_is_clear(widget):
+    """The widget's very corner is see-through, i.e. it's really rounded."""
+    return widget.grab().toImage().pixelColor(0, 0).alpha() == 0
+
+
+def test_menus_have_rounded_corners_on_every_side(window):
+    menu = window.file_pill.menu()
+    menu.resize(menu.sizeHint())
+    assert corner_is_clear(menu)
+    assert menu.windowFlags() & menu.windowFlags().FramelessWindowHint
+
+
+def test_dropdown_keeps_and_reports_its_choice(qtbot):
+    from colormask_mapper.ui.widgets import PillSelect
+    box = PillSelect(["PNG", "TGA"], "TGA")
+    qtbot.addWidget(box)
+    seen = []
+    box.currentTextChanged.connect(seen.append)
+    box.setCurrentText("nope")                  # ignored
+    box.setCurrentText("PNG")
+    box.setCurrentText("PNG")                   # no change, no signal
+    assert (box.currentText(), box.currentIndex(), seen) == ("PNG", 0, ["PNG"])
+
+
+def test_every_dialog_uses_our_frame(window, prefs, qtbot):
+    from colormask_mapper.ui.dialogs import AppDialog, ExportDialog, MessageDialog
+    from colormask_mapper.ui.preferences import PreferencesDialog
+    for dlg in (ExportDialog("x", "png", window), MessageDialog("Hi", "Text", ["OK"], window),
+                PreferencesDialog(prefs, window.apply_preferences, window)):
+        assert isinstance(dlg, AppDialog)
+        dlg.show()
+        assert corner_is_clear(dlg)
+        dlg.bar.close_button.click()
+        assert not dlg.isVisible()
+
+
+def test_message_reports_the_button_picked(window):
+    from PySide6.QtWidgets import QPushButton
+    from colormask_mapper.ui.dialogs import MessageDialog
+    dlg = MessageDialog("Save?", "Save first?", ["Cancel", "Don't save", "Save"], window)
+    buttons = {b.text(): b for b in dlg.findChildren(QPushButton)}
+    buttons["Don't save"].click()
+    assert dlg.choice == "Don't save"
+
+
+def test_preferences_cancel_restores(window, prefs):
+    from colormask_mapper.ui.preferences import PreferencesDialog
+    dlg = PreferencesDialog(prefs, window.apply_preferences, window)
+    dlg.theme_box.setCurrentText("Light")
+    dlg.font_box.plus.click()
+    assert (prefs.theme, prefs.font_percent) == ("light", 110)
+    dlg.reject()
+    assert (prefs.theme, prefs.font_percent) == ("dark", 100)
