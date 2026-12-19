@@ -1,6 +1,6 @@
 # How ColorMask Mapper works
 
-A guided tour of the ideas and the code. Read it top to bottom once, then use it as a map while reading the source. Every section names the file and function it explains.
+A guided tour of the ideas behind the code, for anyone who wants to understand or change it. Every section names the file and function it explains. For a map of the modules, see [Architecture](ARCHITECTURE.md); for using the app, see the [User guide](USER_GUIDE.md).
 
 > **Channels vs. groups.** The app and its docs say **channel** for "a set of colors that share one mask color". The code says **group** (`labels`, `group_slot`, `merge_groups`...) and so do project files (the `"groups"` key). Renaming the code would gain nothing and break every saved `.cmproj.json`, so the old word stays inside, and *slot* still means one of the 8 mask colors (R, G, B, C, M, Y, W, K).
 
@@ -172,6 +172,8 @@ Labels are renumbered so group 0 is the largest (`_relabel_by_weight`).
 
 `_nearest` (assign every point to its nearest center) needs to be faster, because the big-image pre-reduce sorts 20,000+ colors into 256 clusters dozens of times. It expands the squared distance as `|p−c|² = |p|² − 2·p·c + |c|²`. `|p|²` is the same for every center, so it can't change which one is nearest and is dropped. What's left is one **matrix multiply** (`points @ centers.T`), which numpy hands to BLAS, an optimized math library. This cut grouping on a 21k-color image from 3.9 s to 1.5 s. It runs in chunks so memory stays small on huge images.
 
+**Millions of colors.** Scans and renders can have more colors than most textures have pixels. Fitting k-means to all of them took minutes: a 4k image with 2.8 million colors needed 221 s to open. `_cluster` therefore fits the centers on a random sample of 200,000 colors (`KMEANS_SAMPLE_COLORS`) and then assigns *every* color to its nearest center once. The sample is plenty to place 256 centers, and the same image now opens in 25 s. The sample uses the same seed, so results stay repeatable.
+
 ---
 
 ## 5. Choosing slots (`assign_slots`)
@@ -182,27 +184,52 @@ Which slot a group lands on doesn't change the final look in UE, because you pas
 
 ---
 
-## 6. Editing (`set_slot`, `merge_groups`, `split_group`, `move_color`, `new_group_from_colors`)
+## 6. Editing
 
-All edits only change `labels` and `group_slot`:
-- **merge**: relabel group A's colors to B, then delete A.
-- **split**: run k-means with k=2 on the group's colors only. The new group takes the free slot nearest its color.
-- **move**: relabel one color. If its old group is now empty, it's removed.
-- **remove a group** (`_remove_group`): pop its slot and shift higher labels down by one, so labels stay `0..G-1`.
+### 6a. Channels and colors
+Most edits only change `labels` (color -> group) and `group_slot` (group -> mask color):
 
-The GUI's **undo** saves `snapshot()` (a copy of both arrays) before each edit.
+- **merge** (`merge_groups`, `merge_many`): relabel group A's colors to B, then delete A.
+- **split** (`split_group`): run k-means with k=2 on the group's colors only. The new group takes the free slot nearest its color.
+- **move** (`move_colors`, `new_group_from_colors`): relabel the given colors. Groups that end up empty are removed.
+- **remove a group** (`_remove_group`): drop its slot and shift higher labels down by one, so labels stay `0..G-1`.
+
+### 6b. Channel colors (`output_colors`, `output_rgb`)
+A group's original color is computed, not stored: the average of its members. If the user picks another color, it's stored in `output_colors`, where `None` means "not changed". `output_rgb(g)` returns the picked color or else the average, and everything that shows or exports a color uses it. The original is never lost, so resetting only means writing `None`.
+
+The fidelity numbers ignore picked colors on purpose. They answer "how well do these channels fit the texture", and recoloring a wall shouldn't make that look worse.
+
+### 6c. Finding colors (`similar_colors`, `colors_in_box`)
+- **Similar:** every color within a chosen Lab distance of the clicked one. Lab again, because there the same distance looks about equally different for all colors.
+- **Box:** cut the rectangle out of `inverse`, and list the different numbers in it.
+
+Both return color *indices*. That's all the selection stores, so it doesn't matter which tool found them.
+
+### 6d. Shades (`shades`)
+Thousands of swatches per channel would be slow and useless, so the panel shows at most 24 bundles of similar colors. Lab space is divided into small cubes, and colors in the same cube form one shade. If there are too many shades, the cubes grow by 30% and it tries again. Each round works on the previous round's shades, not on all colors, so even 100,000 colors take only a moment. This is for display only and never touches `labels`.
+
+### 6e. Alpha (`Settings.alpha_table`)
+Alpha has only 256 possible values. So invert, contrast and strength are worked out 256 times, not once per pixel, and stored in a table. Applying them is one lookup: `table[alpha]`. The pixels in `rgba` are never changed, so every slider can always go back.
+
+The cutoff compares the *edited* alpha, so changing it also changes which pixels count (section 3).
+
+### 6f. Undo and redo (`snapshot`, `restore`)
+A `Snapshot` holds copies of everything an edit can change: `labels`, `group_slot`, `output_colors` and `settings`. There's one entry per *color*, not per pixel, so a snapshot is small even for an 8k texture.
+
+The window keeps two stacks. Undo pushes the current state on the redo stack and restores the last one from the undo stack; redo does the opposite. A new edit clears the redo stack. "Unsaved changes" uses the same idea: the current state is compared with the one that was last saved.
 
 ---
 
 ## 7. Export and projects
 
-- `colors_report()` builds one entry per slot: parameter name, sRGB hex, linear floats, coverage, and every original color in the group. It also includes a `"fidelity"` block (section 4d), which `colors_text()` prints as a `Fidelity:` line at the top of the .txt.
+- `colors_report()` builds one entry per slot: parameter name, sRGB hex, linear floats, coverage, every original color in the group, and whether the color was changed (`edited`, `original_hex`). It also includes a `"fidelity"` block (section 4d), which `colors_text()` prints as a `Fidelity:` line at the top of the .txt.
 - **File types** (`save_image`, `IMAGE_FORMATS`): the mask and reconstruction are written as PNG, TGA, BMP or TIFF, chosen by `Settings.image_format` (CLI `--format`). All are lossless. Lossy JPG/WEBP are left out on purpose: they blur the hard slot edges into in-between colors, which the trilinear material reads as other slots.
   - TGA and BMP are written as 24-bit RGB when every pixel is opaque (the most compatible form), TGA as 32-bit RGBA otherwise. TGA is uncompressed unless `tga_rle=True`. TIFF uses lossless LZW.
   - Pillow writes BMP without alpha, so `export()` refuses BMP for a mask with transparent pixels *before* writing any file, rather than silently making them opaque.
   - The reports name the mask file (`"mask_file"` in the JSON, a `Mask:` line in the .txt).
-- `project_dict()` saves the *mapping* as `slot → list of hex colors`, plus the settings (including `detail_balance` and `image_format`).
-  - Projects saved by 0.1.x have no `detail_balance`, and ones saved by 0.2.x no `image_format`. `apply_project()` only passes the settings it knows to `Settings(...)`, so missing ones get their defaults (1.0 and `"png"`). The saved groups are applied exactly as stored, so old projects give the same mask.
+- **Choosing files:** `export()` has one `save_...` switch per file. The editor's Export window turns on what's ticked (`EXPORT_FILES` in `dialogs.py`); the CLI keeps the defaults, so old scripts get the same files as before.
+- `project_dict()` saves the *mapping* as `slot → list of hex colors`, plus picked channel colors (`output_hex`) and the settings. [File formats](FILE_FORMATS.md) lists every field.
+  - Older projects lack newer settings: 0.1.x has no `detail_balance`, 0.2.x no `image_format` or alpha edits. `apply_project()` only passes the settings it knows to `Settings(...)`, so missing ones get their defaults. The saved groups are applied exactly as stored, so old projects give the same mask.
   - `apply_project()` re-applies it, matching exact colors with a binary search (`np.searchsorted` on the packed integers).
   - Colors that aren't in the saved mapping go to the group of the nearest saved color in Lab.
   - That's how one hand-tuned mapping can batch-process texture variants.
@@ -212,13 +239,18 @@ The GUI's **undo** saves `snapshot()` (a copy of both arrays) before each edit.
 ## 8. The front-ends
 
 - **`cli.py`**: `argparse` turns the option definitions into parsing, validation and `--help`. `--alpha-threshold` and `--ignore-alpha` are a *mutually exclusive group*. `--detail-balance` sets `Settings.detail_balance`, `--format` sets `Settings.image_format` (`type=str.lower` makes `TGA` work too). After each image the CLI prints the fidelity line. `main(argv)` returns an exit code, and tests call it directly.
-- **`ui/`**: the editor, built with **Qt** (PySide6). The window holds no copy of the data: every action calls a project method, then `MainWindow.refresh()` redraws from the project.
+- **`ui/`**: the editor, built with **Qt** (PySide6). The window holds no copy of the data: every edit runs through `MainWindow._change()`, which takes the undo snapshot, calls a project method and then redraws from the project with `refresh()`.
   - **`theme.py`**: the colors (`Palette`, light and dark) and sizes (`Metrics`, scaled by the UI-size and text-size preferences) become one **Qt stylesheet** (QSS, CSS-like). Widgets carry *dynamic properties* such as `pill="dark"` or `card="selected"`, and the stylesheet styles them by property. Changing a property needs `widgets.restyle()` so Qt re-reads the rules.
   - **`widgets.py`**: the reusable pieces: pills, `Stepper`, `LabeledSlider`, round `ColorDot`s, the enlarged `SwatchPreview`, the sideways-scrolling `SwatchTray`, and `FlowLayout`, which wraps the option pills onto a new line when a view is narrow.
   - **`viewport.py`**: each view is a `QGraphicsView` on a scene holding the image as a pixmap item (nearest-neighbor, so texels stay crisp when zoomed). Zooming is just the view's scale. `ViewSync` copies zoom and centre from whichever view moved to the others, so split views always show the same area. The views sit side by side in one `ViewportArea`; the divider lines are just its background showing through a 2-pixel gap. `CornerOverlay` (widgets.py) lies on top and paints the rounded corners, because Qt clips widgets to rectangles and its masks leave jagged edges.
   - **`channel_panel.py`**: one row per channel. The panel never edits the project itself; it emits *request signals* (`mergeRequested`, `moveColorRequested`...) and the main window performs them, so undo and refreshing live in one place. The panel sits in a `QSplitter`, so it can be dragged wider; the width is kept in the preferences. A card's height is added up from its parts (`Metrics.card_h`), so nothing is cut off at any UI or text size.
   - **`titlebar.py`**: the window draws its own title bar. The window keeps its normal Windows frame style and answers two Windows messages: `WM_NCCALCSIZE` ("my content covers the whole window", so there's no system title bar) and `WM_NCHITTEST` ("this spot is a resize edge / the title bar / the maximize button"). Windows then does the dragging, resizing and snapping itself. In the tests and on other systems the normal frame is used.
-  - **`workers.py`**: opening, Auto Assign, export and drawing run on a thread pool (`JobRunner`). Qt widgets may only be touched on the main thread, so results come back through **signals**, which Qt delivers on the main thread. A render gets *copies* of the small arrays it needs, so you can keep editing while it runs; a render that's out of date when it finishes is thrown away and redone.
+  - **`selection.py`**: what's selected, as plain data without any Qt: a list of channels and a set of colors. The click rules (plain click, Shift+click, click again) live there once, for cards, swatches, pixels and tools alike.
+  - **`render.py`**: draws the views and, separately, the **dimming** around a selection. The dimming is a see-through dark image lying on top, so selecting something never redraws the views. That keeps clicking fast on 8k textures.
+  - **`color_list.py`**: the "See all" window. One widget per color would take seconds to create for thousands of colors, so `ColorGrid` is a single widget that paints only the circles scrolled into view.
+  - **`color_tools.py`**: the picker, Color Shift and the Alpha panel. They never change the project. They report what the user is trying, the window passes those values to `render_input` as a *preview*, and only Apply or OK makes an edit.
+  - **`dialogs.py`**: `AppDialog`, the frame of all our windows: a see-through window without a system frame that paints its own shadow and rounded corners.
+  - **`workers.py`**: opening, Auto Assign, export and drawing run on a thread pool (`JobRunner`). Qt widgets may only be touched on the main thread, so results come back through **signals**, which Qt delivers on the main thread. A render gets *copies* of the small arrays it needs, so you can keep editing while it runs; a render that's out of date when it finishes is redone. The fidelity numbers are measured the same way, on a light copy (`detached()`) that shares the big pixel arrays.
   - **`preferences.py`**: settings are stored with `QSettings` (the registry on Windows) and applied live.
   - The **Detail slider** reruns Auto Assign once when you let go, not on every pixel of movement. The status line shows `fidelity_text()`, so every edit shows what it cost in detail and accuracy.
 - **`__main__.py`**: no arguments → editor, otherwise → CLI. The exe is built *windowed* (no console). When it's started from a terminal with arguments, it finds that terminal by walking up its parent processes (the one-file exe runs Python under a small launcher process) and attaches to it with `AttachConsole`, so the CLI output still shows up.
@@ -231,7 +263,22 @@ The GUI's **undo** saves `snapshot()` (a copy of both arrays) before each edit.
 - **`environment.yml`**: the conda dev env. numpy is pinned to **OpenBLAS** instead of Intel MKL. MKL makes the exe ~600 MB bigger, and its DLLs fail to load unless the env is activated.
 - **`scripts/_conda.ps1`**: finds conda and does the PATH part of `conda activate` (`Enable-EnvPath`). Without it, PyInstaller can't find conda's DLLs (`<env>\Library\bin`) and the exe fails with *"DLL load failed"*.
 - **`scripts/build_exe.ps1`**: a PyInstaller one-file **windowed** build. It bundles the fonts (`--add-data`) and excludes dev modules and tkinter.
-- **`updater.py` + `scripts/release.ps1`**: releases are GitHub Releases tagged `vX.Y.Z`. The app fetches `api.github.com/repos/<repo>/releases/latest` in a background thread and compares versions as **tuples** (`(1,10,0) > (1,9,9)`, unlike strings). If a newer version exists, it offers the download page.
+- **`updater.py` + `scripts/release.ps1`**: releases are GitHub Releases tagged `vX.Y.Z`. The app fetches `api.github.com/repos/<repo>/releases/latest` in a background thread and compares versions as **tuples** (`(1,10,0) > (1,9,9)`, unlike strings).
+
+### Replacing a program while it runs (`updater.py`)
+Windows doesn't let anyone overwrite or delete a running exe, but it does allow *renaming* it. So an update goes like this:
+
+1. Download the new exe next to the old one, as `ColorMaskMapper.new.exe`.
+2. Compare its **SHA-256 checksum** with the one in the release. A checksum is a fingerprint of the file: if one byte is different, so is the checksum, and the download is thrown away.
+3. Start the new exe once with `--version`, to see that it runs at all.
+4. Rename the running exe to `ColorMaskMapper.old.exe`, and the new one to the real name. If the second rename fails, the first is undone, so there's always a working program.
+5. Start the new version and quit. The new version deletes the `.old.exe`.
+
+The checksum protects against broken downloads. It comes from the same release as the exe, so it can't protect against someone who controls the GitHub account.
+
+One trap: a one-file exe unpacks itself to a temporary folder and tells its child processes about it. A new version started by the old one would use the *old* files. Setting `PYINSTALLER_RESET_ENVIRONMENT=1` makes it unpack its own.
+
+If the folder is read-only, the release has no checksum, or the app runs from source, it offers the release page instead (`why_not_here`).
 
 ---
 
@@ -244,7 +291,8 @@ The GUI's **undo** saves `snapshot()` (a copy of both arrays) before each edit.
   - A small helper (`old_kmeans_grouping`) reproduces the 0.1 algorithm, so tests can show that the new one keeps more detail.
   - It also checks the touch counts, the >256-color pre-reduce path, the fidelity numbers, and that old projects still load.
 - `test_image_io.py` covers loading every image mode (16-bit, float, palette transparency...), images over Pillow's size limit, 1×1 and fully transparent images, and every export type round-tripping exactly. It also forces the memory-saving paths on small images (with `monkeypatch`, which swaps a module constant for one test) and checks that they give *exactly* the same groups and numbers as the simple paths.
-- `test_ui_shell.py` and `test_ui_editor.py` drive the real Qt window with **pytest-qt** (the `qtbot` fixture). `conftest.py` sets `QT_QPA_PLATFORM=offscreen`, so no window appears. Jobs run on threads, so tests wait with `qtbot.waitUntil(...)` instead of checking right away.
-- `updater.check_for_update(fetch=...)` takes the download function as a parameter. Tests pass a fake one, so they never touch the network. This technique is called *dependency injection*.
+- `test_editing.py` covers section 6 without any window: moving and finding colors, shades (every color in exactly one shade), channel colors, alpha and export choices.
+- `test_ui_shell.py`, `test_ui_editor.py`, `test_ui_selection.py` and `test_ui_tools.py` drive the real Qt window with **pytest-qt** (the `qtbot` fixture). `conftest.py` sets `QT_QPA_PLATFORM=offscreen`, so no window appears. Jobs run on threads, so tests wait with `qtbot.waitUntil(...)` instead of checking right away.
+- `updater.check_for_update(fetch=...)` takes the download function as a parameter. `download` and `install` work the same way. Tests pass fake ones, so they never touch the network and can try a damaged download or a rename that fails. This technique is called *dependency injection*.
 
 Run them with `pytest`, or `pytest -v` to list each test.

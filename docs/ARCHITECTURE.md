@@ -1,0 +1,138 @@
+# Architecture
+
+Where things are in the code, how they work together, and where to add something. For the algorithms behind it, read [How it works](HOW_IT_WORKS.md).
+
+## The big picture
+
+```
+        texture file
+             |
+             v
+   core.ColorMaskProject  <---- edits ----  ui/  (the editor)
+   pixels, colors, channels                 cli.py  (the command line)
+             |
+             v
+   mask, reconstruction, .txt, .json, .cmproj.json
+```
+
+- **`ColorMaskProject`** in `core.py` is the heart. It holds one texture and its channels, and does all the work: sorting, editing, rendering, exporting. It knows nothing about windows.
+- **The editor and the command line** only call its methods. Anything the editor can do to a project can also be done from a script or a test.
+
+**Words:** the app says *channel*, the code says *group*. They're the same thing. A *slot* is one of the 8 mask colors: R, G, B, C, M, Y, W, K.
+
+## Modules
+
+`src/colormask_mapper/`
+
+| File | Job |
+|---|---|
+| `core.py` | the project: analysis, sorting, edits, export, project files |
+| `palette.py` | the 8 slots, and the math for sRGB, linear and Lab colors |
+| `cli.py` | the command line |
+| `updater.py` | finds, verifies and installs new versions |
+| `__main__.py` | start of the exe: no arguments opens the editor, otherwise the command line |
+| `__init__.py` | the version number and app name |
+
+`src/colormask_mapper/ui/`
+
+| File | Job |
+|---|---|
+| `app.py` | starts Qt, loads the fonts, opens the window |
+| `main_window.py` | the main window. **Every edit goes through here** |
+| `channel_panel.py` | the list of channels on the left |
+| `viewport.py` | the three views, zooming, panning and the box tool |
+| `toolbar.py` | the icon buttons next to the tabs |
+| `selection.py` | what's selected, the click rules, and the bar at the bottom of the views |
+| `render.py` | draws the view images and the dimming, in the background |
+| `color_list.py` | the "See all" window |
+| `color_tools.py` | color picker, Color Shift and the Alpha panel |
+| `dialogs.py` | the frame of all our windows, messages, and Export |
+| `preferences.py` | the saved preferences and their window |
+| `update_dialog.py` | the download progress window |
+| `titlebar.py` | the custom title bar, snapping and resizing |
+| `widgets.py` | shared parts: pills, sliders, swatches, menus |
+| `theme.py` | all colors and sizes, and the stylesheet made from them |
+| `workers.py` | runs slow work in the background |
+
+## The project's data
+
+| Attribute | Content |
+|---|---|
+| `rgba` | the original pixels. **Never changed** |
+| `colors` | the list of different colors in the image |
+| `inverse` | for every pixel, the number of its color in `colors` |
+| `counts` | for every color, how many pixels use it |
+| `labels` | for every color, the number of its group |
+| `group_slot` | for every group, its mask color |
+| `output_colors` | for every group, the color the user picked, or `None` |
+| `settings` | alpha edits, detail, export type and so on |
+
+An edit only changes the last four. That makes edits fast, and an undo step (`Snapshot`) small.
+
+## What happens when you edit
+
+Example: merging two channels.
+
+1. The channel panel sends the signal `mergeRequested`. It doesn't change anything itself.
+2. The main window calls `_change(...)` with the edit. That saves a snapshot for undo, runs `project.merge_groups(...)` and fixes the selection.
+3. `refresh()` updates the panel and asks for new view images.
+4. `render.py` draws them in the background, and the window shows them when they're done.
+
+Two rules keep this simple:
+
+- **The project is the only copy of the data.** Windows read from it and never keep their own version.
+- **Every change goes through `MainWindow._change`.** That's what makes undo, the unsaved-changes question and the redraw work.
+
+**Live previews** (Color Shift, the picker, the Alpha panel) don't change the project. They pass temporary colors or settings to `render_input`. Only Apply or OK makes an edit, so Cancel has nothing to undo.
+
+## Background work
+
+Slow work would freeze the window, so it runs on other threads. The main window has four `JobRunner`s:
+
+| Runner | Does | Can you edit meanwhile? |
+|---|---|---|
+| `jobs` | open, sort, export, and edits on big images | no, the controls are disabled |
+| `renders` | draws the views | yes |
+| `overlays` | draws the dimming around the selection | yes |
+| `stats` | measures "detail kept" and the color error | yes |
+
+- **Widgets may only be touched on the main thread.** Do the work in the job, and update widgets in its `on_done` function.
+- The last three work on copies. If something changed meanwhile, they run again.
+
+## Where to add things
+
+**A new edit**
+1. Add a method to `ColorMaskProject`, and tests for it in `test_editing.py`.
+2. In `main_window.py`, call it through `_change(...)`, from a button, menu or signal.
+
+**A new setting that's saved with the project**
+1. Add a field *with a default* to `Settings` in `core.py`, and check its range in `validate()`.
+2. Saving is automatic, and older files get the default. If it needs a command line option, add it in `cli.py`.
+3. Describe it in [FILE_FORMATS.md](FILE_FORMATS.md).
+
+**A new preference** (belongs to the user, not to the project): add it to `preferences.py` and apply it in `MainWindow.apply_preferences`.
+
+**A new export type:** add it to `IMAGE_FORMATS` and `save_image` in `core.py`. It has to be lossless. The command line offers it by itself.
+
+**A new export file:** write it in `export()` in `core.py`, and add it to `EXPORT_FILES` in `dialogs.py`.
+
+**A new window:** subclass `AppDialog` from `dialogs.py`. It brings the title bar, rounded corners and theme.
+
+**A new color or size:** add it to `theme.py`, for both themes. Don't write colors into other files.
+
+**A new toolbar button:** add its icon and button in `toolbar.py`, and connect it in `MainWindow._build_toolbar`.
+
+## Tests
+
+| File | Covers |
+|---|---|
+| `test_palette.py` | color math |
+| `test_core.py`, `test_detail.py` | sorting, the basic edits, export |
+| `test_editing.py` | moving and finding colors, shades, channel colors, alpha, export choices |
+| `test_image_io.py` | image types and big images |
+| `test_cli_updater.py` | the command line and updating, without the internet |
+| `test_ui_shell.py`, `test_ui_editor.py` | the window, views and channel panel |
+| `test_ui_selection.py` | clicking, Shift, the tools, "See all" |
+| `test_ui_tools.py` | picker, Color Shift, alpha, export, project files |
+
+Tests use images generated in code. **Never add real game textures to the repository.**
