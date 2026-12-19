@@ -32,6 +32,9 @@ That is why our output only ever uses these 8 corner colors.
 
 from __future__ import annotations
 
+import colorsys
+from dataclasses import dataclass
+
 import numpy as np
 
 # A "type alias": a name for a type we use everywhere. ``RGB`` reads better
@@ -147,6 +150,36 @@ def srgb_to_lab(rgb: np.ndarray) -> np.ndarray:
     b = 200 * (f[..., 1] - f[..., 2])
     # np.stack puts the three (...)-shaped arrays back together as (..., 3).
     return np.stack([L, a, b], axis=-1)
+
+
+# ---------------------------------------------------------------------------
+# Color Shift
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ColorShift:
+    """One adjustment applied to several output colors (the Color Shift tool).
+
+    Hue, saturation and brightness are changed in HSV, the model color
+    pickers use: hue is an angle on the color wheel, saturation how strong
+    the color is, value (here "brightness") how light. The tint is mixed in
+    last, so "make everything 20% more red" isn't undone by the sliders.
+    """
+    tint: RGB = (255, 0, 0)
+    strength: int = 0         # 0-100: how much of the tint is mixed in
+    hue: int = 0              # -180 to 180 degrees
+    saturation: int = 0       # -100 (grey) to 100 (twice as strong)
+    brightness: int = 0       # -100 (black) to 100 (twice as bright)
+
+    def apply(self, rgb: RGB) -> RGB:
+        h, s, v = colorsys.rgb_to_hsv(*(c / 255 for c in rgb))
+        h = (h + self.hue / 360) % 1.0
+        s = min(1.0, s * (1 + self.saturation / 100))
+        v = min(1.0, v * (1 + self.brightness / 100))
+        t = self.strength / 100
+        r, g, b = (round(255 * c * (1 - t) + tc * t)
+                   for c, tc in zip(colorsys.hsv_to_rgb(h, s, v), self.tint))
+        return (r, g, b)
 
 
 # ---------------------------------------------------------------------------

@@ -49,7 +49,7 @@ from __future__ import annotations
 
 import itertools
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -115,6 +115,11 @@ class Settings:
             accuracy completely.
         image_format: File type for exported images, a key of
             :data:`IMAGE_FORMATS` ("png", "tga", "bmp" or "tiff").
+        alpha_strength: Alpha editing: percent the alpha is multiplied by
+            (0-200, 100 = unchanged).
+        alpha_contrast: Alpha editing: -100 (flat grey) to 100 (every value
+            becomes fully transparent or fully opaque); 0 = unchanged.
+        alpha_invert: Alpha editing: swap transparent and opaque.
     """
     k: int = 8
     alpha_threshold: int = 8
@@ -122,8 +127,36 @@ class Settings:
     seed: int = 0
     detail_balance: float = 1.0
     image_format: str = "png"
+    alpha_strength: int = 100
+    alpha_contrast: int = 0
+    alpha_invert: bool = False
+
+    @property
+    def alpha_edited(self) -> bool:
+        return (self.alpha_strength, self.alpha_contrast, self.alpha_invert) != (100, 0, False)
+
+    def alpha_table(self) -> np.ndarray:
+        """The alpha edits as a 256-entry lookup table: old value -> new value.
+
+        Alpha only has 256 possible values, so instead of doing the math for
+        millions of pixels we do it 256 times and look each pixel up. The
+        order is invert, then contrast (around the middle), then strength.
+        """
+        a = np.arange(256) / 255.0
+        if self.alpha_invert:
+            a = 1.0 - a
+        c = self.alpha_contrast / 100.0
+        # Slope through the middle: 0 (flat) at -100, 1 at 0, vertical at 100.
+        slope = 1.0 + c if c <= 0 else 1.0 / max(1e-6, 1.0 - c)
+        a = (a - 0.5) * slope + 0.5
+        a = a.clip(0, 1) * (self.alpha_strength / 100.0)
+        return (a * 255).round().clip(0, 255).astype(np.uint8)
 
     def validate(self) -> None:
+        if not 0 <= self.alpha_strength <= 200:
+            raise ValueError(f"alpha_strength must be 0-200, got {self.alpha_strength}")
+        if not -100 <= self.alpha_contrast <= 100:
+            raise ValueError(f"alpha_contrast must be -100 to 100, got {self.alpha_contrast}")
         if not 1 <= self.k <= MAX_GROUPS:
             raise ValueError(f"k must be between 1 and {MAX_GROUPS}, got {self.k}")
         if not 0 <= self.alpha_threshold <= 255:
@@ -133,6 +166,11 @@ class Settings:
         if self.image_format not in IMAGE_FORMATS:
             raise ValueError(f"image_format must be one of {', '.join(IMAGE_FORMATS)}, "
                              f"got {self.image_format!r}")
+
+
+def _alpha_settings(s: Settings) -> tuple:
+    """The settings that decide which pixels count."""
+    return (s.alpha_threshold, s.ignore_alpha, s.alpha_strength, s.alpha_contrast, s.alpha_invert)
 
 
 # ---------------------------------------------------------------------------
@@ -532,6 +570,15 @@ class GroupInfo:
     member_idx: np.ndarray              # indices into project.colors, by usage
 
 
+@dataclass
+class Snapshot:
+    """Everything the user can edit, copied (one step of the undo stack)."""
+    labels: np.ndarray
+    group_slot: list[str]
+    output_colors: list[palette.RGB | None]
+    settings: Settings
+
+
 class ColorMaskProject:
     """An image, its unique-color analysis, and the editable color->slot mapping.
 
@@ -568,6 +615,9 @@ class ColorMaskProject:
 
         self.labels = np.zeros(len(self.colors), dtype=np.int64)
         self.group_slot: list[str] = []
+        # The color the user picked for each group, or None to use the
+        # average of its original colors. Always as long as group_slot.
+        self.output_colors: list[palette.RGB | None] = []
         self._update_counts()
 
     @classmethod
@@ -598,11 +648,10 @@ class ColorMaskProject:
 
         Called at load and whenever alpha settings change.
         """
-        alpha = self.rgba[..., 3].ravel()
         if self.settings.ignore_alpha:
-            counted = np.ones(alpha.shape, dtype=bool)
+            counted = np.ones(self.inverse.shape, dtype=bool)
         else:
-            counted = alpha >= self.settings.alpha_threshold
+            counted = self.alpha_channel().ravel() >= self.settings.alpha_threshold
         self.counted_mask = counted
         # bincount over the inverse index of counted pixels = pixels per color.
         self.counts = np.bincount(self.inverse[counted], minlength=len(self.colors))
@@ -617,6 +666,15 @@ class ColorMaskProject:
         self._pairs_cache: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
         # the big-image pre-reduce: (seed, labels)
         self._pre_reduce: tuple[int, np.ndarray] | None = None
+
+    def alpha_channel(self) -> np.ndarray:
+        """(H, W) uint8 alpha as it will be exported: opaque if alpha is
+        ignored, else the image's alpha with the alpha edits applied. The
+        original in ``self.rgba`` is never changed."""
+        if self.settings.ignore_alpha:
+            return np.full((self.height, self.width), 255, dtype=np.uint8)
+        alpha = self.rgba[..., 3]
+        return self.settings.alpha_table()[alpha] if self.settings.alpha_edited else alpha
 
     def _iter_neighbor_pairs(self):
         """Yield ``(a, b)`` color-index arrays for neighboring pixel pairs.
@@ -723,13 +781,16 @@ class ColorMaskProject:
         return touch
 
     def set_alpha_options(self, alpha_threshold: int | None = None,
-                          ignore_alpha: bool | None = None) -> None:
-        """Change the alpha policy. Groups are kept; coverage numbers update."""
-        if alpha_threshold is not None:
-            self.settings.alpha_threshold = int(alpha_threshold)
-        if ignore_alpha is not None:
-            self.settings.ignore_alpha = bool(ignore_alpha)
-        self.settings.validate()
+                          ignore_alpha: bool | None = None, strength: int | None = None,
+                          contrast: int | None = None, invert: bool | None = None) -> None:
+        """Change the alpha policy or the alpha edits (``None`` = keep).
+        Groups are kept; coverage numbers update."""
+        changes = {"alpha_threshold": alpha_threshold, "ignore_alpha": ignore_alpha,
+                   "alpha_strength": strength, "alpha_contrast": contrast, "alpha_invert": invert}
+        # `replace` makes a changed copy, so a bad value leaves the settings as they were.
+        new = replace(self.settings, **{k: v for k, v in changes.items() if v is not None})
+        new.validate()
+        self.settings = new
         self._update_counts()
 
     # -- grouping -----------------------------------------------------------
@@ -766,6 +827,7 @@ class ColorMaskProject:
         self.labels = _nearest(self.colors_lab, centers)
         self.labels[idx] = sub              # keep the exact grouping for active colors
         self.group_slot = assign_slots(np.array([self._rep_lab(i) for i in range(g)]))
+        self.output_colors = [None] * g      # new groups: picked colors no longer apply
 
     def _detail_aware_labels(self, idx: np.ndarray) -> np.ndarray:
         """Group the colors ``idx`` (indices into ``self.colors``) with
@@ -929,6 +991,21 @@ class ColorMaskProject:
         r, g_, b = (int(v) for v in palette.linear_to_srgb(mean))  # g_: `g` is the group arg
         return (r, g_, b)
 
+    def output_rgb(self, g: int) -> palette.RGB:
+        """The color group ``g`` gets in the material: the one the user
+        picked, or else :meth:`representative_rgb`."""
+        return self.output_colors[g] or self.representative_rgb(g)
+
+    def is_color_edited(self, g: int) -> bool:
+        return self.output_colors[g] is not None
+
+    def set_output_color(self, g: int, rgb: palette.RGB | None) -> None:
+        """Pick the output color of group ``g`` (``None`` = back to the original)."""
+        if rgb is not None:
+            r, g_, b = (max(0, min(255, int(v))) for v in rgb)
+            rgb = (r, g_, b)
+        self.output_colors[g] = rgb
+
     def _rep_lab(self, g: int) -> np.ndarray:
         return palette.srgb_to_lab(np.array(self.representative_rgb(g), dtype=np.uint8))
 
@@ -960,15 +1037,30 @@ class ColorMaskProject:
         """Move every color of group ``src`` into group ``dst``, then delete ``src``."""
         if src == dst:
             return
-        self.labels[self.labels == src] = dst
-        self._remove_group(src)
+        self.merge_many([dst, src])
+
+    def merge_many(self, groups: list[int]) -> int:
+        """Merge all ``groups`` into the first one; return its index afterwards."""
+        dst, rest = groups[0], sorted(set(groups[1:]) - {groups[0]}, reverse=True)
+        self.labels[np.isin(self.labels, rest)] = dst
+        for g in rest:                       # highest first, so lower numbers stay valid
+            self._remove_group(g)
+        return dst - sum(g < dst for g in rest)
 
     def move_color(self, color_index: int, dst: int) -> None:
         """Move a single color into group ``dst``. Empties are removed."""
-        src = int(self.labels[color_index])
-        self.labels[color_index] = dst
-        if not np.any(self.labels == src):
-            self._remove_group(src)
+        self.move_colors([color_index], dst)
+
+    def move_colors(self, color_indices, dst: int) -> int:
+        """Move several colors into group ``dst``; groups left empty are
+        removed. Returns the index ``dst`` has afterwards."""
+        idx = np.atleast_1d(np.asarray(color_indices, dtype=np.int64))
+        touched = set(self.labels[idx].tolist()) - {dst}
+        self.labels[idx] = dst
+        empty = [g for g in touched if not np.any(self.labels == g)]
+        for g in sorted(empty, reverse=True):
+            self._remove_group(g)
+        return dst - sum(g < dst for g in empty)
 
     def split_group(self, g: int) -> int:
         """Split group ``g`` in two with k-means (k=2). Returns the new group's index.
@@ -990,11 +1082,17 @@ class ColorMaskProject:
             raise ValueError("This channel's colors are too uniform to split.")
         new = self.num_groups
         self.labels[members[sub == 1]] = new   # label 1 = the smaller half
+        self._add_group(new)
+        return new
+
+    def _add_group(self, g: int) -> None:
+        """Register the new group ``g`` (its colors are already labeled),
+        giving it the free slot closest to its color."""
         free = [s for s in palette.SLOT_KEYS if s not in self.group_slot]
         corner_lab = palette.srgb_to_lab(np.array([palette.SLOT_RGB[s] for s in free], dtype=np.uint8))
-        best = int(np.argmin(_sq_dists(self._rep_lab(new)[None, :], corner_lab)[0]))
+        best = int(np.argmin(_sq_dists(self._rep_lab(g)[None, :], corner_lab)[0]))
         self.group_slot.append(free[best])
-        return new
+        self.output_colors.append(None)
 
     def new_group_from_colors(self, color_indices) -> int:
         """Pull the given colors out into a brand-new group; return its index.
@@ -1006,37 +1104,107 @@ class ColorMaskProject:
         Raises:
             ValueError: if all 8 slots are already in use.
         """
-        if self.num_groups >= MAX_GROUPS:
-            raise ValueError("All 8 channels are in use: merge two channels first.")
         idx = np.atleast_1d(np.asarray(color_indices, dtype=np.int64))
-        old_groups = set(int(v) for v in self.labels[idx])
+        labels = self.labels.copy()
+        labels[idx] = MAX_GROUPS             # a number no group has
+        emptied = [g for g in range(self.num_groups) if not np.any(labels == g)]
+        # A group that loses all its colors frees its slot, so that can be
+        # enough even when all 8 are in use.
+        if self.num_groups - len(emptied) >= MAX_GROUPS:
+            raise ValueError("All 8 channels are in use: merge two channels first.")
+        self.labels = labels
+        # Highest index first, so lower indices stay valid. This also shifts
+        # our placeholder number down, so it's set again afterwards.
+        for g in sorted(emptied, reverse=True):
+            self._remove_group(g)
         new = self.num_groups
         self.labels[idx] = new
-        free = [s for s in palette.SLOT_KEYS if s not in self.group_slot]
-        corner_lab = palette.srgb_to_lab(np.array([palette.SLOT_RGB[s] for s in free], dtype=np.uint8))
-        best = int(np.argmin(_sq_dists(self._rep_lab(new)[None, :], corner_lab)[0]))
-        self.group_slot.append(free[best])
-        # Remove emptied groups, highest index first so lower indices stay valid.
-        for g in sorted(old_groups, reverse=True):
-            if not np.any(self.labels == g):
-                self._remove_group(g)
-        return int(self.labels[idx[0]])
+        self._add_group(new)
+        return new
 
-    def snapshot(self) -> tuple[np.ndarray, list[str]]:
+    def snapshot(self) -> Snapshot:
         """A copy of the editable state, for the GUI's undo stack."""
-        return self.labels.copy(), list(self.group_slot)
+        return Snapshot(self.labels.copy(), list(self.group_slot), list(self.output_colors),
+                        replace(self.settings))
 
-    def restore(self, snap: tuple[np.ndarray, list[str]]) -> None:
-        self.labels, self.group_slot = snap[0].copy(), list(snap[1])
+    def restore(self, snap: Snapshot) -> None:
+        """Go back to a :meth:`snapshot`. The export file type isn't an edit
+        of the image, so it stays as it is now."""
+        self.labels, self.group_slot = snap.labels.copy(), list(snap.group_slot)
+        self.output_colors = list(snap.output_colors)
+        old, new = self.settings, replace(snap.settings, image_format=self.settings.image_format)
+        self.settings = new
+        if _alpha_settings(old) != _alpha_settings(new):
+            self._update_counts()
 
     def _remove_group(self, g: int) -> None:
         """Delete an (already empty) group and shift higher group numbers down."""
         self.group_slot.pop(g)
+        self.output_colors.pop(g)
         self.labels[self.labels > g] -= 1
 
     def group_at_pixel(self, x: int, y: int) -> int:
         """Which group the pixel at (x, y) belongs to (used by click-to-select)."""
-        return int(self.labels[self.inverse[y * self.width + x]])
+        return int(self.labels[self.color_at_pixel(x, y)])
+
+    # -- finding colors -----------------------------------------------------
+
+    def color_at_pixel(self, x: int, y: int) -> int:
+        """Index of the original color of the pixel at (x, y)."""
+        return int(self.inverse[y * self.width + x])
+
+    def similar_colors(self, color_index: int, tolerance: float) -> np.ndarray:
+        """Indices of all colors within ``tolerance`` of the given one.
+
+        The distance is Lab delta-E: about 1 is a difference you can just
+        see side by side, 10 is clearly a different shade.
+        """
+        diff = self.colors_lab - self.colors_lab[color_index]
+        return np.flatnonzero((diff ** 2).sum(axis=1) <= tolerance ** 2)
+
+    def colors_in_box(self, x0: int, y0: int, x1: int, y1: int) -> np.ndarray:
+        """Indices of the colors inside a rectangle of pixels (corners
+        included, any order). Transparent pixels are skipped, unless the
+        whole rectangle is transparent."""
+        x0, x1 = sorted((max(0, min(self.width - 1, x0)), max(0, min(self.width - 1, x1))))
+        y0, y1 = sorted((max(0, min(self.height - 1, y0)), max(0, min(self.height - 1, y1))))
+        part = np.s_[y0:y1 + 1, x0:x1 + 1]
+        idx = self.inverse.reshape(self.height, self.width)[part]
+        ok = self.counted_mask.reshape(self.height, self.width)[part]
+        return np.unique(idx[ok] if ok.any() else idx)
+
+    def shades(self, g: int, limit: int = 24) -> list[np.ndarray]:
+        """Group ``g``'s colors bundled into at most ``limit`` *shades* of
+        near-identical colors, for display (the mapping isn't touched).
+
+        Lab space is divided into small cubes; colors in the same cube are
+        one shade. If that gives too many shades, the cubes grow until they
+        fit. Every round works on the previous round's shades instead of on
+        all colors again, so even 100,000 colors take only a moment.
+
+        Returns arrays of color indices. Each starts with its most used
+        color; the shades themselves are sorted by pixel count.
+        """
+        members = self.group_members(g)          # most used first
+        if len(members) <= limit:
+            return [members[i:i + 1] for i in range(len(members))]
+        shade = np.arange(len(members))          # each color's shade number
+        centers = self.colors_lab[members]       # each shade's most used color
+        size = 1.5                               # delta-E: barely visible
+        while len(centers) > limit:
+            cell = np.floor(centers / size).astype(np.int64) + 1000
+            key = (cell[:, 0] * 4096 + cell[:, 1]) * 4096 + cell[:, 2]
+            # return_index gives the first (= most used) entry of each cube.
+            _, first, of = np.unique(key, return_index=True, return_inverse=True)
+            # Number the cubes by that entry, to keep "most used first".
+            order = np.argsort(first)
+            rank = np.empty(len(order), dtype=np.int64)
+            rank[order] = np.arange(len(order))
+            shade, centers = rank[of.ravel()][shade], centers[first[order]]
+            size *= 1.3
+        by_shade = np.argsort(shade, kind="stable")      # stable: keeps "most used first"
+        parts = np.split(members[by_shade], np.cumsum(np.bincount(shade))[:-1])
+        return sorted(parts, key=lambda p: -int(self.counts[p].sum()))
 
     def color_index_of(self, rgb) -> int | None:
         """Index of an exact RGB color in ``self.colors``, or None if absent.
@@ -1062,7 +1230,7 @@ class ColorMaskProject:
         out = np.empty((self.height, self.width, 4), dtype=np.uint8)
         # Fill the output in place (no full-size temporaries to glue together).
         out[..., :3] = per_color[self.inverse].reshape(self.height, self.width, 3)
-        out[..., 3] = 255 if self.settings.ignore_alpha else self.rgba[..., 3]
+        out[..., 3] = self.alpha_channel()
         return Image.fromarray(out, "RGBA")
 
     def render_mask(self) -> Image.Image:
@@ -1072,8 +1240,8 @@ class ColorMaskProject:
 
     def render_reconstruction(self) -> Image.Image:
         """Preview of the result in Unreal: the mask recolored with each group's
-        representative color, i.e. what you get after pasting the hex values."""
-        lut = np.array([self.representative_rgb(g) for g in range(self.num_groups)], dtype=np.uint8)
+        output color, i.e. what you get after pasting the hex values."""
+        lut = np.array([self.output_rgb(g) for g in range(self.num_groups)], dtype=np.uint8)
         return self._render(lut)
 
     # -- export -------------------------------------------------------------
@@ -1099,10 +1267,13 @@ class ColorMaskProject:
             }
             if key in by_slot:
                 info = self.group_info(by_slot[key])
-                lin = palette.srgb_to_linear(np.array(info.rep_rgb))
+                rgb = self.output_rgb(by_slot[key])
+                lin = palette.srgb_to_linear(np.array(rgb))
                 entry.update({
-                    "hex": palette.rgb_to_hex(info.rep_rgb),
-                    "srgb": list(info.rep_rgb),
+                    "hex": palette.rgb_to_hex(rgb),
+                    "original_hex": palette.rgb_to_hex(info.rep_rgb),
+                    "edited": self.is_color_edited(by_slot[key]),
+                    "srgb": list(rgb),
                     "linear": [round(float(v), 6) for v in lin],
                     "pixels": info.pixel_count,
                     "coverage_percent": round(info.coverage * 100, 3),
@@ -1140,7 +1311,8 @@ class ColorMaskProject:
                 lines.append(f"{s['parameter']:<13} (unused)")
                 continue
             lines.append(f"{s['parameter']:<13} #{s['hex']}   coverage {s['coverage_percent']:6.2f}%   "
-                         f"linear ({s['linear'][0]:.4f}, {s['linear'][1]:.4f}, {s['linear'][2]:.4f})")
+                         f"linear ({s['linear'][0]:.4f}, {s['linear'][1]:.4f}, {s['linear'][2]:.4f})"
+                         + (f"   (edited, original #{s['original_hex']})" if s["edited"] else ""))
             members = s["original_colors"]
             shown = ", ".join("#" + m["hex"] for m in members[:max_members])
             more = f"  (+{len(members) - max_members} more in the JSON)" if len(members) > max_members else ""
@@ -1149,13 +1321,19 @@ class ColorMaskProject:
 
     def export(self, out_dir: str | Path, stem: str | None = None,
                save_project: bool = True, save_reconstruction: bool = False,
-               image_format: str | None = None, tga_rle: bool = False) -> dict[str, Path]:
-        """Write all output files and return their paths.
+               image_format: str | None = None, tga_rle: bool = False,
+               save_mask: bool = True, save_text: bool = True,
+               save_json: bool = True) -> dict[str, Path]:
+        """Write the chosen output files and return their paths.
 
         Files: ``<stem>_mask.<ext>``, ``<stem>_colors.json``, ``<stem>_colors.txt``,
-        optionally ``<stem>_reconstruction.<ext>`` and ``<stem>.cmproj.json``.
+        ``<stem>_reconstruction.<ext>`` and ``<stem>.cmproj.json``.
 
         Args:
+            save_mask, save_text, save_json, save_reconstruction, save_project:
+                Which files to write. The keys of the returned dict are
+                "mask", "colors_txt", "colors_json", "reconstruction" and
+                "project".
             image_format: "png", "tga", "bmp" or "tiff" (see
                 :data:`IMAGE_FORMATS`). ``None`` uses ``settings.image_format``;
                 a value given here is also stored there, so the project file
@@ -1176,25 +1354,33 @@ class ColorMaskProject:
             self.settings.image_format = fmt
         fmt = self.settings.image_format
         ext = IMAGE_FORMATS[fmt][0]
-        mask = self.render_mask()
-        _check_format_can_store(mask, fmt)   # fail before writing anything
+        # Both images have the same alpha, so checking the first is enough to
+        # fail before anything is written.
+        image = self.render_mask() if save_mask else \
+            self.render_reconstruction() if save_reconstruction else None
+        if image is not None:
+            _check_format_can_store(image, fmt)
 
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
         stem = stem or (self.source_path.stem if self.source_path else "image")
-        paths = {
-            "mask": out / f"{stem}_mask{ext}",
-            "colors_json": out / f"{stem}_colors.json",
-            "colors_txt": out / f"{stem}_colors.txt",
-        }
-        save_image(mask, paths["mask"], fmt, tga_rle=tga_rle)
-        del mask
-        name = paths["mask"].name
-        paths["colors_json"].write_text(json.dumps(self.colors_report(name), indent=2), encoding="utf-8")
-        paths["colors_txt"].write_text(self.colors_text(mask_file=name), encoding="utf-8")
+        paths: dict[str, Path] = {}
+        name = f"{stem}_mask{ext}"
+        if image is not None and save_mask:
+            paths["mask"] = out / name
+            save_image(image, paths["mask"], fmt, tga_rle=tga_rle)
+            image = None                     # free the memory before the next one
+        if save_json:
+            paths["colors_json"] = out / f"{stem}_colors.json"
+            paths["colors_json"].write_text(json.dumps(self.colors_report(name), indent=2),
+                                            encoding="utf-8")
+        if save_text:
+            paths["colors_txt"] = out / f"{stem}_colors.txt"
+            paths["colors_txt"].write_text(self.colors_text(mask_file=name), encoding="utf-8")
         if save_reconstruction:
             paths["reconstruction"] = out / f"{stem}_reconstruction{ext}"
-            save_image(self.render_reconstruction(), paths["reconstruction"], fmt, tga_rle=tga_rle)
+            save_image(image or self.render_reconstruction(), paths["reconstruction"], fmt,
+                       tga_rle=tga_rle)
         if save_project:
             paths["project"] = out / f"{stem}{PROJECT_SUFFIX}"
             self.save_project(paths["project"])
@@ -1210,8 +1396,11 @@ class ColorMaskProject:
             "source": str(self.source_path) if self.source_path else None,
             "settings": asdict(self.settings),
             "groups": [
-                {"slot": slot, "colors": [palette.rgb_to_hex(self.colors[i])
-                                          for i in self.group_members(g)]}
+                {"slot": slot,
+                 # The color picked by the user (null = not edited), and the original.
+                 "output_hex": palette.rgb_to_hex(self.output_rgb(g)) if self.is_color_edited(g) else None,
+                 "original_hex": palette.rgb_to_hex(self.representative_rgb(g)),
+                 "colors": [palette.rgb_to_hex(self.colors[i]) for i in self.group_members(g)]}
                 for g, slot in enumerate(self.group_slot)
             ],
         }
@@ -1272,4 +1461,7 @@ class ColorMaskProject:
         remap = {old: new for new, old in enumerate(used)}
         self.labels = np.array([remap[v] for v in labels], dtype=np.int64) if len(labels) else labels
         self.group_slot = [slots[old] for old in used]
+        # (older project files have no "output_hex")
+        picked = [grp.get("output_hex") for grp in groups]
+        self.output_colors = [palette.hex_to_rgb(h) if (h := picked[old]) else None for old in used]
         return int(len(missing))
