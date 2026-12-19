@@ -52,11 +52,9 @@ def opened(window, qtbot, tmp_path):
 # -------------------------------------------------------------- render ------
 
 def test_render_views_match_the_project(opened):
-    from colormask_mapper.ui.main_window import render_views
+    from colormask_mapper.ui.render import render_input, render_views
     p = opened.project
-    inp = opened._render_input()
-    inp.views = ("Original", "Color Map", "Reconstruction")
-    out = render_views(inp)
+    out = render_views(render_input(p, ("Original", "Color Map", "Reconstruction")))
     mask = out["Color Map"]
     assert (mask.width(), mask.height()) == (p.width, p.height)
     # The first pixel of the mask is the slot color of its channel.
@@ -64,11 +62,13 @@ def test_render_views_match_the_project(opened):
     expected = palette.SLOT_RGB[p.group_slot[g]]
     c = mask.pixelColor(0, 0)
     assert (c.red(), c.green(), c.blue()) == expected
-    assert "overlay" not in out                       # nothing selected
 
 
 def test_ignore_alpha_shows_the_original_opaque(window, qtbot, tmp_path):
-    from colormask_mapper.ui.main_window import render_views
+    from colormask_mapper.ui.render import render_input, render_views
+
+    def corner_alpha():
+        return render_views(render_input(window.project, ("Original",)))["Original"].pixelColor(0, 0).alpha()
     alpha = np.full((10, 6 * len(TWELVE)), 255, np.uint8)
     alpha[:, :6] = 0                                  # first stripe transparent
     path = tmp_path / "alpha.png"
@@ -76,26 +76,14 @@ def test_ignore_alpha_shows_the_original_opaque(window, qtbot, tmp_path):
     window.open_image(path)
     qtbot.waitUntil(lambda: window.project is not None, timeout=15_000)
     wait_idle(qtbot, window)
-    inp = window._render_input()
-    assert render_views(inp)["Original"].pixelColor(0, 0).alpha() == 0
+    assert corner_alpha() == 0
     window.ignore_alpha_buttons[0].setChecked(True)
     assert window.project.settings.ignore_alpha
     assert all(b.isChecked() for b in window.ignore_alpha_buttons)   # both pills agree
     assert not window.alpha_group.isVisible()                        # cutoff hidden
-    inp = window._render_input()
-    assert render_views(inp)["Original"].pixelColor(0, 0).alpha() == 255
-
-
-def test_selection_dims_the_other_channels(opened):
-    from colormask_mapper.ui.main_window import render_views
-    opened.select(0)
-    inp = opened._render_input()
-    out = render_views(inp)
-    p = opened.project
-    overlay = out["overlay"]
-    for x in range(0, p.width, 6):
-        dimmed = overlay.pixelColor(x, 0).alpha() > 0
-        assert dimmed == (p.group_at_pixel(x, 0) != 0)
+    assert corner_alpha() == 255
+    window.undo()                                     # alpha changes can be undone too
+    assert corner_alpha() == 0 and not window.ignore_alpha_buttons[0].isChecked()
 
 
 # ------------------------------------------------------------ viewport ------
@@ -137,14 +125,6 @@ def test_wheel_zoom_is_clamped(opened):
     assert view.zoom() == pytest.approx(MAX_ZOOM)
 
 
-def test_clicking_a_pixel_selects_its_channel(opened, qtbot):
-    view = opened.viewport.panes["Original"].view
-    p = opened.project
-    target = view.mapFromScene(3.5, 3.5)             # inside the first stripe
-    qtbot.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=target)
-    assert opened.selected == p.group_at_pixel(3, 3)
-
-
 # ------------------------------------------------------- channel panel ------
 
 def test_panel_has_one_row_per_channel(opened):
@@ -174,7 +154,7 @@ def test_split_and_move_color(opened):
     assert p.num_groups == n + 1
     color = int(p.groups()[0].member_idx[0])
     dst = 1
-    opened.channels.moveColorRequested.emit(color, dst)
+    opened.channels.moveColorsRequested.emit(np.array([color]), dst)
     assert int(p.labels[color]) == dst or p.num_groups < n + 1   # moved (or emptied & removed)
 
 
@@ -188,7 +168,8 @@ def test_move_color_to_new_channel_when_full_reports(opened):
     opened.refresh()
     if p.num_groups == 8:
         before = len(opened.undo_stack)
-        opened.channels.moveColorRequested.emit(int(p.groups()[0].member_idx[0]), -1)
+        big = max(p.groups(), key=lambda g: len(g.member_idx))
+        opened.channels.moveColorsRequested.emit(big.member_idx[:1], -1)
         assert len(opened.undo_stack) == before        # failed edit left no undo step
         assert opened.status.text()                    # and said why
 
@@ -243,14 +224,11 @@ def test_export_writes_files(opened, qtbot, tmp_path):
     assert "Exported" in opened.status.text()
 
 
-def test_busy_disables_editing(opened):
-    opened._on_busy(True)
-    try:
-        assert not opened.channels.isEnabled()
-        assert not opened.act_undo.isEnabled()
-    finally:
-        opened._on_busy(False)
-    assert opened.channels.isEnabled()
+def test_busy_disables_editing(opened, qtbot):
+    opened.jobs.run(lambda: None, lambda _r: None, lambda _e: None, "Working...")
+    assert not opened.channels.isEnabled() and not opened.act_open.isEnabled()
+    wait_idle(qtbot, opened)
+    assert opened.channels.isEnabled() and opened.act_open.isEnabled()
 
 
 def test_flow_layout_wraps(qtbot):

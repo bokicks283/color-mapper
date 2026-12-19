@@ -47,6 +47,7 @@ neighbor pairs      computed on the fly, band by band (see
 
 from __future__ import annotations
 
+import copy
 import itertools
 import json
 from dataclasses import asdict, dataclass, replace
@@ -64,6 +65,10 @@ PROJECT_SUFFIX = ".cmproj.json"
 # k-means. 256 keeps each merge step tiny (256 x 256 numbers) while being far
 # more colors than any 8-slot result needs.
 PRE_REDUCE_COLORS = 256
+# K-means looks at every color dozens of times. With more colors than this
+# (noisy scans can have millions) it finds the clusters from a random sample of
+# this many, and then sorts all colors into them once.
+KMEANS_SAMPLE_COLORS = 200_000
 # Pixel-pair work is done in bands of rows holding about this many pixels, so
 # the temporary arrays stay around 100 MB however big the image is.
 ROW_CHUNK_PIXELS = 4_000_000
@@ -357,6 +362,20 @@ def weighted_kmeans(points: np.ndarray, weights: np.ndarray, k: int,
         labels = new_labels
 
     return _relabel_by_weight(labels, w)
+
+
+def _cluster(points: np.ndarray, weights: np.ndarray, k: int, seed: int) -> np.ndarray:
+    """:func:`weighted_kmeans`, fitted on a sample when there are very many
+    points (see :data:`KMEANS_SAMPLE_COLORS`)."""
+    n = KMEANS_SAMPLE_COLORS
+    if len(points) <= n:
+        return weighted_kmeans(points, weights, k, seed=seed)
+    pick = np.random.default_rng(seed).choice(len(points), n, replace=False)
+    labels = weighted_kmeans(points[pick], weights[pick], k, seed=seed)
+    totals = np.bincount(labels, weights=weights[pick])
+    centers = np.stack([np.bincount(labels, weights=weights[pick] * points[pick, d]) / totals
+                        for d in range(points.shape[1])], axis=1)
+    return _relabel_by_weight(_nearest(points, centers), weights)
 
 
 def _relabel_by_weight(labels: np.ndarray, weights: np.ndarray) -> np.ndarray:
@@ -850,7 +869,7 @@ class ColorMaskProject:
             # (e.g. dragging the GUI's Detail slider) almost instant.
             if self._pre_reduce is None or self._pre_reduce[0] != self.settings.seed:
                 self._pre_reduce = (self.settings.seed,
-                                    weighted_kmeans(lab, w, PRE_REDUCE_COLORS, seed=self.settings.seed))
+                                    _cluster(lab, w, PRE_REDUCE_COLORS, self.settings.seed))
             pre = self._pre_reduce[1]
         else:
             pre = np.arange(len(idx))        # every color is its own cluster
@@ -947,6 +966,27 @@ class ColorMaskProject:
             contrast_kept = after_sum / before_sum if before_sum > 0 else 1.0
         return {"mean_delta_e": round(mean_err, 3), "p95_delta_e": round(p95, 3),
                 "edges_kept": round(edges_kept, 4), "contrast_kept": round(contrast_kept, 4)}
+
+    @property
+    def fidelity_is_quick(self) -> bool:
+        """Will :meth:`fidelity_report` answer without a noticeable wait?
+        (Small image, or the list of touching colors is already there.)"""
+        return self._pairs_cache is not None or self.width * self.height <= 500_000
+
+    def detached(self) -> "ColorMaskProject":
+        """A light copy for a background job to read while the user keeps
+        editing this one. The big pixel arrays are shared (nothing ever
+        changes them); what edits change is copied."""
+        other = copy.copy(self)
+        other.restore(self.snapshot())
+        return other
+
+    def adopt_caches(self, other: "ColorMaskProject") -> None:
+        """Take over what a :meth:`detached` copy worked out about the pixels,
+        unless the alpha settings changed meanwhile."""
+        if other.counted_mask is self.counted_mask:
+            self._fidelity_base = other._fidelity_base
+            self._pairs_cache = other._pairs_cache
 
     def fidelity_text(self) -> str:
         """:meth:`fidelity_report` as one short line (ASCII only, so it prints

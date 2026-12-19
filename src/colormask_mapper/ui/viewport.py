@@ -22,15 +22,18 @@ panes always show the same part of the texture.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QBrush, QColor, QImage, QMouseEvent, QPainter, QPixmap, QTransform,
-                           QWheelEvent)
+from PySide6.QtGui import (QBrush, QColor, QImage, QMouseEvent, QPainter, QPaintEvent, QPen,
+                           QPixmap, QTransform, QWheelEvent)
 from PySide6.QtWidgets import (QFrame, QGraphicsPixmapItem, QGraphicsScene, QGraphicsView,
                                QHBoxLayout, QWidget)
 
-from .theme import Metrics, Palette
 from . import widgets as W
+from .selection import SelectionBar
+from .theme import Metrics, Palette
 
 MIN_ZOOM, MAX_ZOOM = 0.02, 64.0
 
@@ -64,10 +67,22 @@ class ImageView(QGraphicsView):
 
     - Mouse wheel: zoom around the cursor.
     - Middle-drag, or Shift + left-drag: pan.
-    - Left click: ``pixelClicked(x, y)`` with image coordinates.
+    - Left click: ``pixelClicked(x, y, modifiers)`` with image coordinates,
+      or ``emptyClicked(modifiers)`` beside the image.
+    - With the box tool on, a left-drag draws a rectangle instead:
+      ``boxSelected(x0, y0, x1, y1, modifiers)``.
+
+    Clicks are reported when the button is *released*: only then is it clear
+    whether it was a click or the start of a drag (more than ``DRAG_START``
+    pixels of movement). That's how Shift+click can add to the selection
+    while Shift+drag still pans.
     """
 
-    pixelClicked = Signal(int, int)
+    DRAG_START = 4
+
+    pixelClicked = Signal(int, int, object)
+    emptyClicked = Signal(object)
+    boxSelected = Signal(int, int, int, int, object)
     viewChanged = Signal()          # zoom or scroll position changed by the user
 
     def __init__(self, parent: QWidget | None = None):
@@ -89,6 +104,11 @@ class ImageView(QGraphicsView):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setMouseTracking(True)
         self._pan_from: QPointF | None = None
+        self._press: tuple[QPointF, Qt.KeyboardModifier] | None = None
+        self._box_to: QPointF | None = None      # the box being dragged (its other corner)
+        self._box_tool = False
+        self._idle_cursor = Qt.CursorShape.ArrowCursor
+        self._accent = QColor("#3ad0e0")
         self._image_size = (0, 0)
         self._checker = checker_brush("#3a3a3a", "#2e2e2e")
         self._bg = QColor("#2a2a2a")
@@ -101,6 +121,7 @@ class ImageView(QGraphicsView):
     def set_colors(self, palette: Palette) -> None:
         self._checker = checker_brush(palette.checker_a, palette.checker_b)
         self._bg = QColor(palette.viewport)
+        self._accent = QColor(palette.accent)
         self.setBackgroundBrush(self._bg)
         self.viewport().update()
 
@@ -126,8 +147,10 @@ class ImageView(QGraphicsView):
             self.fit()
         return True
 
-    def set_overlay(self, image: QImage | None) -> None:
-        self.overlay.setPixmap(QPixmap.fromImage(image) if image is not None else QPixmap())
+    def set_overlay(self, pixmap: QPixmap | None) -> None:
+        """Lay ``pixmap`` over the image (None removes it). The views share
+        one pixmap: Qt copies its pixels only if someone changes it."""
+        self.overlay.setPixmap(pixmap if pixmap is not None else QPixmap())
 
     def has_image(self) -> bool:
         return self._image_size != (0, 0)
@@ -175,24 +198,39 @@ class ImageView(QGraphicsView):
         self.scale(new / self.zoom(), new / self.zoom())
         self.viewChanged.emit()
 
+    def set_tool(self, tool: str) -> None:
+        """"pick", "similar" or "box" (see toolbar.py)."""
+        self._box_tool = tool == "box"
+        self._idle_cursor = (Qt.CursorShape.ArrowCursor if tool == "pick"
+                             else Qt.CursorShape.CrossCursor)
+        self.viewport().setCursor(self._idle_cursor)
+
+    def _start_pan(self, pos: QPointF) -> None:
+        self._pan_from = pos
+        self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def _pixel_at(self, pos: QPointF) -> tuple[int, int]:
+        """The image pixel under a mouse position (may lie outside the image)."""
+        p = self.item.mapFromScene(self.mapToScene(pos.toPoint()))
+        return math.floor(p.x()), math.floor(p.y())
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        pan = (event.button() == Qt.MouseButton.MiddleButton or
-               (event.button() == Qt.MouseButton.LeftButton and
-                event.modifiers() & Qt.KeyboardModifier.ShiftModifier))
-        if pan:
-            self._pan_from = event.position()
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            event.accept()
-            return
-        if event.button() == Qt.MouseButton.LeftButton and self.has_image():
-            pos = self.item.mapFromScene(self.mapToScene(event.position().toPoint()))
-            x, y = int(pos.x()), int(pos.y())
-            w, h = self._image_size
-            if 0 <= x < w and 0 <= y < h and pos.x() >= 0 and pos.y() >= 0:
-                self.pixelClicked.emit(x, y)
-        super().mousePressEvent(event)
+        event.accept()
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self._start_pan(event.position())
+        elif event.button() == Qt.MouseButton.LeftButton:
+            self._press = (event.position(), event.modifiers())
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._press is not None and self._pan_from is None:
+            start, mods = self._press
+            if (self._box_to is not None or
+                    (event.position() - start).manhattanLength() >= self.DRAG_START):
+                if self._box_tool:
+                    self._box_to = event.position()
+                    self.viewport().update()
+                elif mods & Qt.KeyboardModifier.ShiftModifier:
+                    self._start_pan(start)
         if self._pan_from is not None:
             delta = event.position() - self._pan_from
             self._pan_from = event.position()
@@ -204,12 +242,39 @@ class ImageView(QGraphicsView):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if self._pan_from is not None:
+        event.accept()
+        press, box_to, panned = self._press, self._box_to, self._pan_from is not None
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press = self._box_to = None
+        if panned:
             self._pan_from = None
-            self.unsetCursor()
-            event.accept()
+            self.viewport().setCursor(self._idle_cursor)
             return
-        super().mouseReleaseEvent(event)
+        if event.button() != Qt.MouseButton.LeftButton or press is None or not self.has_image():
+            return
+        w, h = self._image_size
+        x, y = self._pixel_at(press[0])
+        if box_to is not None:
+            self.viewport().update()             # remove the drawn rectangle
+            x1, y1 = self._pixel_at(box_to)
+            # Only if the rectangle touches the image at all.
+            if max(x, x1) >= 0 and max(y, y1) >= 0 and min(x, x1) < w and min(y, y1) < h:
+                self.boxSelected.emit(x, y, x1, y1, press[1])
+        elif 0 <= x < w and 0 <= y < h:
+            self.pixelClicked.emit(x, y, press[1])
+        else:
+            self.emptyClicked.emit(press[1])
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        if self._box_to is not None and self._press is not None:
+            p = QPainter(self.viewport())
+            fill = QColor(self._accent)
+            fill.setAlpha(45)
+            p.setPen(QPen(self._accent, 1.5, Qt.PenStyle.DashLine))
+            p.setBrush(fill)
+            p.drawRect(QRectF(self._press[0], self._box_to).normalized())
+            p.end()
 
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
         """Flat background, plus a checkerboard behind the image area only,
@@ -346,10 +411,14 @@ class ViewportArea(QFrame):
             self.row.addWidget(pane, 1)       # stretch 1 each = equal widths
             pane.hide()
         self.corners = W.CornerOverlay(self, square_top_right=True, inner_shadow=True)
+        self.selection_bar = SelectionBar(self)
+        self._margin = 14
 
     def apply_metrics(self, m: Metrics, palette: Palette) -> None:
         self.row.setSpacing(2)
         self.corners.set_look(palette.window, m)
+        self.selection_bar.apply_metrics(m)
+        self._margin = m.px(14)
         for pane in self.panes.values():
             pane.apply_metrics(m, palette)
 
@@ -357,6 +426,21 @@ class ViewportArea(QFrame):
         for name, pane in self.panes.items():
             pane.setVisible(name in names)
         self.corners.raise_()
+        self.selection_bar.raise_()
+
+    def show_selection(self, text: str, can_merge: bool = False) -> None:
+        """Show the action bar with ``text`` ("" hides it)."""
+        self.selection_bar.setVisible(bool(text))
+        if text:
+            self.selection_bar.show_text(text, can_merge)
+            self.place_bar()
+
+    def place_bar(self) -> None:
+        self.selection_bar.place(self.width(), self.height(), self._margin)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.place_bar()
 
     def visible_names(self) -> list[str]:
         return [n for n, p in self.panes.items() if p.isVisibleTo(self)]

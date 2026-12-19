@@ -9,12 +9,16 @@ One row per channel (what the code calls a "group"), as in the Figma design::
     +-------------------------------------------+  +----------+
            channel card                              hex card
 
-- Click a card to select its channel (the viewport dims the others).
+- Click a card to select its channel (the viewport dims the others);
+  Shift+click to select several.
 - Click the letter badge to change which mask color (slot) it uses.
 - Merge Channel opens a menu of the other channels; Split Channel halves it.
 - The round swatches are the *original* colors in the channel, most-used
-  first. Hover one for an enlarged preview; click it to move that color to
-  another channel.
+  first. Hover one for an enlarged preview, click it to highlight its pixels,
+  right-click it to move it to another channel.
+- A channel with many colors shows *shades* instead: each swatch stands for a
+  bundle of near-identical colors (``core.shades``), and "See all" opens the
+  full list (color_list.py).
 - The hex card shows the color the channel will have in Unreal. Shift+click
   copies the hex; click opens a color picker; right-click resets it.
 
@@ -25,7 +29,10 @@ edits go through one place that also handles undo and refreshing.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, Signal
+from collections.abc import Callable
+
+import numpy as np
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QEnterEvent, QMouseEvent
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QScrollArea, QSizePolicy, QVBoxLayout,
                                QWidget)
@@ -34,9 +41,10 @@ from .. import palette
 from ..core import MAX_GROUPS, ColorMaskProject
 from . import theme
 from . import widgets as W
+from .selection import Selection
 from .theme import FONT_LETTER, Metrics, Palette
 
-MAX_SWATCHES = 150     # per tray; noisy images can have thousands of colors per channel
+MAX_SHADES = 24        # swatches per tray; noisy images can have thousands of colors per channel
 
 # Badge colors: a softened version of each mask corner color (as in the design).
 BADGE = {"R": "#b24d4d", "G": "#5a9848", "B": "#486898", "C": "#4aa3ad",
@@ -45,6 +53,12 @@ BADGE = {"R": "#b24d4d", "G": "#5a9848", "B": "#486898", "C": "#4aa3ad",
 
 def slot_title(slot: str) -> str:
     return palette.SLOT_NAMES[slot]
+
+
+def channel_label(project: ColorMaskProject, g: int) -> str:
+    """How menus name a channel, e.g. "R   Red"."""
+    slot = project.group_slot[g]
+    return f"{slot}   {slot_title(slot)}"
 
 
 def readable_text(color: QColor) -> str:
@@ -93,13 +107,13 @@ class HexCard(QFrame):
             self.clicked.emit(event.modifiers())
         elif event.button() == Qt.MouseButton.RightButton:
             self.resetRequested.emit()
-        super().mouseReleaseEvent(event)
+        event.accept()
 
 
 class ChannelCard(QFrame):
     """Name badge, coverage, Merge/Split buttons and the swatch tray."""
 
-    selected = Signal()
+    clicked = Signal(object)          # keyboard modifiers
 
     def __init__(self, metrics: Metrics, parent: QWidget | None = None):
         super().__init__(parent)
@@ -154,7 +168,12 @@ class ChannelCard(QFrame):
         tray_row = QHBoxLayout(self.tray_box)
         tray_row.setContentsMargins(0, 0, 0, 0)
         self.tray = W.SwatchTray(m)
-        tray_row.addWidget(self.tray)
+        tray_row.addWidget(self.tray, 1)
+        self.see_all = W.pill("", kind="small")
+        tray_row.addWidget(self.see_all)
+        tray_row.addSpacing(m.px(6))
+        self.see_all.hide()
+        self.swatches: list[tuple[W.ColorDot, np.ndarray]] = []   # dot, its color indices
 
         left.addWidget(self.name_box)
         left.addWidget(self.coverage_box)
@@ -201,19 +220,22 @@ class ChannelCard(QFrame):
         self.merge.setIcon(W.chevron_icon(m.px(13), circle, arrow, gap=m.px(5)))
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.selected.emit()
-        super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton and \
+                self.rect().contains(event.position().toPoint()):
+            self.clicked.emit(event.modifiers())
+        event.accept()
 
 
 class ChannelPanel(QScrollArea):
     """The vertical list of channel rows. Rebuilt by :meth:`show_project`."""
 
-    selectRequested = Signal(int)            # channel
+    channelClicked = Signal(int, object)     # channel, keyboard modifiers
+    colorsClicked = Signal(object, object)   # color indices, keyboard modifiers
     slotRequested = Signal(int, str)         # channel, slot key
     mergeRequested = Signal(int, int)        # source channel, destination channel
     splitRequested = Signal(int)
-    moveColorRequested = Signal(int, int)    # color index, destination channel (-1 = new)
+    moveColorsRequested = Signal(object, int)    # color indices, destination channel (-1 = new)
+    seeAllRequested = Signal(int)
     hexClicked = Signal(int, object)         # channel, keyboard modifiers
     resetColorRequested = Signal(int)
 
@@ -230,7 +252,7 @@ class ChannelPanel(QScrollArea):
         self.rows: list[tuple[ChannelCard, HexCard]] = []
         self.preview = W.SwatchPreview(metrics, pal.button, pal.button_text)
         self._project: ColorMaskProject | None = None
-        self._selected: int | None = None
+        self._selection = Selection()
 
     def needed_width(self) -> int:
         """The narrowest sidebar that fits a row, its margins and the scrollbar."""
@@ -241,15 +263,15 @@ class ChannelPanel(QScrollArea):
         self.m, self.pal = metrics, pal
         self.preview.apply_theme(metrics, pal.button, pal.button_text)
         if self._project is not None:
-            self.show_project(self._project, self._selected, force=True)
+            self.show_project(self._project, self._selection)
 
     # -- building -----------------------------------------------------------
 
-    def show_project(self, project: ColorMaskProject | None, selected: int | None,
-                     force: bool = False) -> None:
+    def show_project(self, project: ColorMaskProject | None, selection: Selection) -> None:
         """Rebuild the rows from the project (cheap: a few dozen widgets)."""
-        self._project, self._selected = project, selected
+        self._project = project
         self.preview.hide()
+        scrolled = self.verticalScrollBar().value()
         while self.column.count() > 1:          # keep the final stretch
             item = self.column.takeAt(0)
             w = item.widget() if item else None
@@ -263,7 +285,10 @@ class ChannelPanel(QScrollArea):
         self.column.setSpacing(m.px(4))
         for info in project.groups():
             self.column.insertWidget(self.column.count() - 1, self._make_row(project, info))
-        self.set_selected(selected)
+        self.set_selection(selection)
+        # Stay where the user scrolled to. The new rows get their place only
+        # after this function returns, so do it just after that.
+        QTimer.singleShot(0, lambda: self.verticalScrollBar().setValue(scrolled))
 
     def _make_row(self, project: ColorMaskProject, info) -> QWidget:
         m, g = self.m, info.index
@@ -293,28 +318,26 @@ class ChannelPanel(QScrollArea):
             card.split.setToolTip("This channel has only one color")
         card.merge.setEnabled(project.num_groups > 1)
 
-        card.selected.connect(lambda g=g: self.selectRequested.emit(g))
+        card.clicked.connect(lambda mods, g=g: self.channelClicked.emit(g, mods))
         card.badge.clicked.connect(lambda _mods, g=g, b=card.badge: self._slot_menu(g, b))
         card.merge.clicked.connect(lambda _c=False, g=g, b=card.merge: self._merge_menu(g, b))
         card.split.clicked.connect(lambda _c=False, g=g: self.splitRequested.emit(g))
 
-        total = max(1, project.total_counted)
-        for ci in info.member_idx[:MAX_SWATCHES]:
-            ci = int(ci)
-            hex_code = palette.rgb_to_hex(project.colors[ci])
-            dot = W.ColorDot("#" + hex_code, m.swatch)
-            share = project.counts[ci] / total
-            dot.hovered.connect(lambda on, d=dot, h=hex_code, s=share: self._preview(on, d, h, s))
-            dot.clicked.connect(lambda _mods, ci=ci, g=g, d=dot: self._swatch_menu(ci, g, d))
+        for idx in project.shades(g, MAX_SHADES):
+            dot = W.ColorDot("#" + palette.rgb_to_hex(project.colors[idx[0]]), m.swatch)
+            dot.hovered.connect(lambda on, d=dot, idx=idx: self._preview(on, d, idx))
+            dot.clicked.connect(lambda mods, idx=idx: self.colorsClicked.emit(idx, mods))
+            dot.menuRequested.connect(lambda idx=idx, d=dot: self._swatch_menu(idx, d))
             card.tray.add(dot)
-        if n > MAX_SWATCHES:
-            more = W.label(f"+{n - MAX_SWATCHES}", "small")
-            more.setToolTip("The least-used colors aren't shown here; "
-                            "they're all listed in the exported _colors.json")
-            card.tray.row.insertWidget(card.tray.row.count() - 1, more)
+            card.swatches.append((dot, idx))
+        if n > MAX_SHADES:
+            card.see_all.setText(f"See all {n:,}")
+            card.see_all.setToolTip("Each swatch here stands for a bundle of similar colors. "
+                                    "This opens the full list.")
+            card.see_all.show()
+            card.see_all.clicked.connect(lambda _c=False, g=g: self.seeAllRequested.emit(g))
 
-        hex_code, edited = self._output_hex(project, g)
-        hexcard.set_color(hex_code, edited)
+        hexcard.set_color(palette.rgb_to_hex(project.output_rgb(g)), project.is_color_edited(g))
         hexcard.clicked.connect(lambda mods, g=g: self.hexClicked.emit(g, mods))
         hexcard.resetRequested.connect(lambda g=g: self.resetColorRequested.emit(g))
 
@@ -324,35 +347,48 @@ class ChannelPanel(QScrollArea):
         self.rows.append((card, hexcard))
         return row
 
-    @staticmethod
-    def _output_hex(project: ColorMaskProject, g: int) -> tuple[str, bool]:
-        """The channel's final color, and whether the user edited it."""
-        out = getattr(project, "output_rgb", None)
-        if callable(out):
-            edited = bool(getattr(project, "is_color_edited", lambda _g: False)(g))
-            return palette.rgb_to_hex(out(g)), edited
-        return palette.rgb_to_hex(project.representative_rgb(g)), False
+    def show_output_color(self, g: int, rgb: palette.RGB, edited: bool) -> None:
+        """Change one hex card without rebuilding the rows (live previews)."""
+        if g < len(self.rows):
+            self.rows[g][1].set_color(palette.rgb_to_hex(rgb), edited)
 
-    def set_selected(self, selected: int | None) -> None:
-        self._selected = selected
-        for i, (card, hexcard) in enumerate(self.rows):
-            card.set_selected(i == selected)
-            hexcard.set_selected(i == selected)
-        if selected is not None and 0 <= selected < len(self.rows):
-            self.ensureWidgetVisible(self.rows[selected][0])
+    def set_selection(self, selection: Selection, reveal: int | None = None) -> None:
+        """Mark what's selected: whole cards, and single swatches with a ring
+        (their channel's badge gets a ring too). ``reveal``: scroll to this
+        channel's card."""
+        self._selection = selection
+        if self._project is None:
+            return
+        picked = np.zeros(len(self._project.colors), dtype=bool)
+        picked[list(selection.colors)] = True
+        accent = self.pal.accent
+        for g, (card, hexcard) in enumerate(self.rows):
+            card.set_selected(g in selection.channels)
+            hexcard.set_selected(g in selection.channels)
+            any_marked = False
+            for dot, idx in card.swatches:
+                marked = bool(picked[idx].any())
+                dot.set_outline(accent if marked else None)
+                any_marked |= marked
+            card.badge.set_outline(accent if any_marked else None)
+        if reveal is not None and 0 <= reveal < len(self.rows):
+            card = self.rows[reveal][0]
+            self.ensureWidgetVisible(card)
+            for dot, idx in card.swatches:
+                if picked[idx].any():
+                    card.tray.ensureWidgetVisible(dot)
+                    break
 
     # -- menus and preview ---------------------------------------------------
 
-    def _preview(self, on: bool, dot: W.ColorDot, hex_code: str, share: float) -> None:
-        if on:
-            self.preview.show_for(dot, dot.color(), [f"#{hex_code}", f"{share * 100:.2f}% of pixels"])
-        else:
+    def _preview(self, on: bool, dot: W.ColorDot, idx: np.ndarray) -> None:
+        p = self._project
+        if not on or p is None:
             self.preview.hide()
-
-    def _channel_label(self, g: int) -> str:
-        assert self._project is not None
-        slot = self._project.group_slot[g]
-        return f"{slot}   {slot_title(slot)}"
+            return
+        share = p.counts[idx].sum() / max(1, p.total_counted)
+        first = f"#{palette.rgb_to_hex(p.colors[idx[0]])}" if len(idx) == 1 else f"{len(idx):,} colors"
+        self.preview.show_for(dot, dot.color(), [first, f"{share * 100:.2f}% of pixels"])
 
     def _slot_menu(self, g: int, anchor: QWidget) -> None:
         p = self._project
@@ -376,25 +412,30 @@ class ChannelPanel(QScrollArea):
         menu = W.RoundMenu(self)
         for other in range(p.num_groups):
             if other != g:
-                act = menu.addAction(f"Into {self._channel_label(other)}")
+                act = menu.addAction(f"Into {channel_label(p, other)}")
                 act.triggered.connect(lambda _c=False, o=other: self.mergeRequested.emit(g, o))
         menu.show_below(anchor)
 
-    def _swatch_menu(self, color_index: int, g: int, anchor: QWidget) -> None:
-        p = self._project
-        if p is None:
-            return
-        self.preview.hide()
-        menu = W.RoundMenu(self)
-        title = menu.addAction(f"Move #{palette.rgb_to_hex(p.colors[color_index])} to:")
-        title.setEnabled(False)
-        for other in range(p.num_groups):
-            if other != g:
-                act = menu.addAction(self._channel_label(other))
-                act.triggered.connect(
-                    lambda _c=False, o=other: self.moveColorRequested.emit(color_index, o))
-        menu.addSeparator()
-        new = menu.addAction("New channel")
-        new.setEnabled(p.num_groups < MAX_GROUPS)
-        new.triggered.connect(lambda _c=False: self.moveColorRequested.emit(color_index, -1))
-        menu.show_below(anchor)
+    def _swatch_menu(self, idx: np.ndarray, anchor: QWidget) -> None:
+        if self._project is not None:
+            self.preview.hide()
+            move_menu(self, self._project, idx,
+                      lambda dst: self.moveColorsRequested.emit(idx, dst)).show_below(anchor)
+
+
+def move_menu(parent: QWidget, project: ColorMaskProject, idx: np.ndarray,
+              move: Callable[[int], None]) -> W.RoundMenu:
+    """The "Move ... to:" menu for some colors. Calls ``move(channel)`` with
+    the channel picked, or -1 for a new one."""
+    menu = W.RoundMenu(parent)
+    what = f"#{palette.rgb_to_hex(project.colors[idx[0]])}" if len(idx) == 1 else \
+        f"{len(idx):,} colors"
+    menu.addAction(f"Move {what} to:").setEnabled(False)
+    here = np.unique(project.labels[idx])
+    for g in range(project.num_groups):
+        if len(here) > 1 or g != here[0]:        # moving to where they all are does nothing
+            act = menu.addAction(channel_label(project, g))
+            act.triggered.connect(lambda _c=False, g=g: move(g))
+    menu.addSeparator()
+    menu.addAction("New channel").triggered.connect(lambda _c=False: move(-1))
+    return menu

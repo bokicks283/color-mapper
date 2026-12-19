@@ -25,36 +25,43 @@ Slow work runs on worker threads (workers.py):
 
 - ``self.jobs``: opening, Auto Assign and export. These change or read the
   whole project, so the controls are disabled while one runs.
-- ``self.renders``: turning the project into the viewport images. A render
-  only gets *copies* of the small arrays it needs (labels, colors), never
-  the project itself, so the user can keep editing while it runs; if
-  something changed meanwhile, it simply renders again.
+- ``self.renders`` (the viewport images), ``self.overlays`` (the darkening
+  around a selection) and ``self.stats`` (the "detail kept" numbers). These
+  only get *copies* of the small arrays they need (labels, colors), so the
+  user can keep editing while they run; if something changed meanwhile,
+  they simply run again.
 """
 
 from __future__ import annotations
 
 import threading
 import webbrowser
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import (QAction, QCloseEvent, QGuiApplication, QKeySequence, QResizeEvent,
-                           QShowEvent)
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import (QAction, QCloseEvent, QGuiApplication, QImage, QKeySequence, QPixmap,
+                           QResizeEvent, QShowEvent)
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMenu,
                                QPushButton, QSpinBox, QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, palette, updater
-from ..core import IMAGE_FORMATS, MAX_GROUPS, ColorMaskProject, Settings
+from ..core import MAX_GROUPS, ColorMaskProject, Settings, Snapshot
 from . import theme
 from . import widgets as W
-from .channel_panel import ChannelPanel
+from .channel_panel import ChannelPanel, move_menu
+from .color_list import ColorListDialog
 from .dialogs import ExportDialog, choose, inform
 from .preferences import Prefs, PreferencesDialog
+from .render import render_input, render_overlay, render_views
+from .selection import Selection
 from .theme import build_stylesheet
 from .titlebar import TitleBar, native_frame_for
-from .viewport import ViewportArea, array_to_qimage
+from .toolbar import PICK, SIMILAR, HeadRow, ToolBar
+from .viewport import ViewportArea
 from .workers import JobRunner
 
 IMAGE_FILTER = "Images (*.png *.tga *.jpg *.jpeg *.bmp *.tif *.tiff *.webp);;All files (*.*)"
@@ -62,57 +69,8 @@ TABS = ("Original", "Color Map", "Reconstruction")
 UNDO_LIMIT = 50
 
 
-# ---------------------------------------------------------------------------
-# Rendering (runs on a worker thread)
-# ---------------------------------------------------------------------------
-
-@dataclass
-class RenderInput:
-    """Everything a render needs, copied so the project can change meanwhile."""
-    rgba: np.ndarray            # the original pixels (never modified by the project)
-    inverse: np.ndarray         # pixel -> color index (never modified either)
-    labels: np.ndarray          # color -> channel (a copy)
-    mask_lut: np.ndarray        # channel -> mask corner color
-    recon_lut: np.ndarray       # channel -> output color
-    ignore_alpha: bool
-    selected: int | None
-    views: tuple[str, ...]
-    generation: int
-
-
-def render_views(r: RenderInput) -> dict:
-    """Build a QImage for each requested view (+ the selection dimming overlay).
-
-    QImage (unlike QPixmap) may be created on any thread, so all the heavy
-    per-pixel work happens here, off the GUI thread.
-    """
-    h, w = r.rgba.shape[:2]
-    alpha = np.full((h, w), 255, np.uint8) if r.ignore_alpha else r.rgba[..., 3]
-    out: dict = {"generation": r.generation}
-
-    def recolor(lut: np.ndarray) -> np.ndarray:
-        img = np.empty((h, w, 4), dtype=np.uint8)
-        img[..., :3] = lut[r.labels][r.inverse].reshape(h, w, 3)
-        img[..., 3] = alpha
-        return img
-
-    if "Original" in r.views:
-        if r.ignore_alpha:
-            img = r.rgba.copy()
-            img[..., 3] = 255
-            out["Original"] = array_to_qimage(img)
-        else:
-            out["Original"] = array_to_qimage(r.rgba)
-    if "Color Map" in r.views:
-        out["Color Map"] = array_to_qimage(recolor(r.mask_lut))
-    if "Reconstruction" in r.views:
-        out["Reconstruction"] = array_to_qimage(recolor(r.recon_lut))
-    if r.selected is not None:
-        others = (r.labels[r.inverse] != r.selected).reshape(h, w)
-        dim = np.zeros((h, w, 4), dtype=np.uint8)
-        dim[..., 3] = np.where(others, 170, 0)        # darken everything else
-        out["overlay"] = array_to_qimage(dim)
-    return out
+def is_shift(mods: Qt.KeyboardModifier) -> bool:
+    return bool(mods & Qt.KeyboardModifier.ShiftModifier)
 
 
 class _UpdateSignals(QObject):
@@ -134,13 +92,21 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.prefs = prefs or Prefs()
         self.project: ColorMaskProject | None = None
-        self.selected: int | None = None
-        self.undo_stack: list = []
+        self.selection = Selection()
+        # The last Select similar click: the selection before it, the color
+        # clicked, and whether Shift was held. Moving the slider redoes it.
+        self._similar: tuple[Selection, int, bool] | None = None
+        self.undo_stack: list[Snapshot] = []
+        self.redo_stack: list[Snapshot] = []
+        self.fidelity = ""             # the "detail kept" text ("" = being worked out)
+        self.color_list: ColorListDialog | None = None
         self.update_info: updater.UpdateInfo | None = None
         self.jobs = JobRunner(self)
         self.renders = JobRunner(self)
-        self._generation = 0           # bumped on every change; stale renders are dropped
-        self._render_again = False
+        self.overlays = JobRunner(self)
+        self.stats = JobRunner(self)
+        self._stale: set[str] = set()  # views that need to be drawn again
+        self._overlay_again = False
         self.jobs.busyChanged.connect(self._on_busy)
 
         self.setWindowTitle(f"{APP_NAME} {__version__}")
@@ -156,6 +122,7 @@ class MainWindow(QMainWindow):
         pal, m = self.prefs.palette(), self.prefs.metrics()
         self._build_menu_pills()
         self.channels = ChannelPanel(m, pal)
+        self._build_toolbar()
         self._build_body()
         self._build_pane_options()
         self._build_status_bar()
@@ -205,8 +172,11 @@ class MainWindow(QMainWindow):
         self._action(file_menu, "Exit", self.close)
 
         self.act_undo = self._action(edit_menu, "Undo", self.undo, "Ctrl+Z")
+        self.act_redo = self._action(edit_menu, "Redo", self.redo, "Ctrl+Y")
+        edit_menu.addSeparator()
         self.act_auto = self._action(edit_menu, "Auto Assign", lambda: self.auto_assign())
         edit_menu.addSeparator()
+        self._action(edit_menu, "Deselect", self._on_escape, "Esc")
         self.act_fit = self._action(edit_menu, "Fit image to view", self.fit_views, "F")
 
         self._action(help_menu, "How to use", self.show_help, "F1")
@@ -222,6 +192,16 @@ class MainWindow(QMainWindow):
                                          self.update_pill])
         self.root.addWidget(self.title_bar)
 
+    def _build_toolbar(self) -> None:
+        t = self.toolbar = ToolBar()
+        t.import_button.clicked.connect(self.open_image_dialog)
+        t.export_button.clicked.connect(self.export_dialog)
+        t.undo_button.clicked.connect(self.undo)
+        t.redo_button.clicked.connect(self.redo)
+        t.fit_button.clicked.connect(self.fit_views)
+        t.toolChanged.connect(self._on_tool)
+        t.toleranceChanged.connect(self._on_tolerance)
+
     def _build_body(self) -> None:
         """The sidebar and the viewport container, with a splitter between."""
         self.sidebar = W.InsetPanel()
@@ -233,7 +213,8 @@ class MainWindow(QMainWindow):
         self.view_col = QVBoxLayout(self.view_card)
         self.view_col.setContentsMargins(0, 0, 0, 0)
         self.view_col.setSpacing(0)
-        self.view_col.addLayout(self._build_tabs())
+        self.head = HeadRow(self.toolbar, self._build_tabs())
+        self.view_col.addWidget(self.head)
         self.viewport = ViewportArea(list(TABS))
         self.view_col.addWidget(self.viewport, 1)
 
@@ -292,13 +273,14 @@ class MainWindow(QMainWindow):
         super().showEvent(event)
         self._restore_sidebar()             # only now is the real window width known
 
-    def _build_tabs(self) -> QHBoxLayout:
+    def _build_tabs(self) -> QWidget:
         """Toggle tabs: any combination can be on (at least one); the
         viewport splits evenly between the ones that are on."""
         self.tab_buttons: dict[str, QPushButton] = {}
-        row = QHBoxLayout()
+        host = QWidget()
+        row = QHBoxLayout(host)
+        row.setContentsMargins(14, 0, 0, 0)      # room for the first tab's shadow
         row.setSpacing(8)
-        row.addStretch(1)
         for name in TABS:
             b = QPushButton(name)
             b.setProperty("tab", True)
@@ -309,7 +291,7 @@ class MainWindow(QMainWindow):
             self.tab_buttons[name] = b
             row.addWidget(b)
         self.tab_buttons["Original"].setChecked(True)
-        return row
+        return host
 
     def _build_pane_options(self) -> None:
         """The option pills floating at the top-left of each view."""
@@ -323,10 +305,7 @@ class MainWindow(QMainWindow):
             self.ignore_alpha_buttons.append(b)
             return b
 
-        # Original: Import, Ignore Alpha, alpha cutoff.
-        imp = W.pill("Import", tooltip="Open an image (Ctrl+O)")
-        imp.clicked.connect(self.open_image_dialog)
-        panes["Original"].add_option(imp)
+        # Original: Ignore Alpha, alpha cutoff.
         panes["Original"].add_option(ignore_alpha_pill())
         self.alpha_group = W.PillGroup("Alpha cutoff:")
         self.alpha_spin = QSpinBox()
@@ -352,23 +331,31 @@ class MainWindow(QMainWindow):
         for w in (self.k_stepper, self.detail, auto, ignore_alpha_pill()):
             panes["Color Map"].add_option(w)
 
-        # Reconstruction: Export.
-        exp = W.pill("Export", tooltip="Write the mask and the colors (Ctrl+S)")
-        exp.clicked.connect(self.export_dialog)
-        panes["Reconstruction"].add_option(exp)
-        self.option_widgets = [imp, self.alpha_group, self.k_stepper, self.detail, auto, exp,
-                               *self.ignore_alpha_buttons]
+        self.option_widgets: list[QWidget] = [self.alpha_group, self.k_stepper, self.detail, auto,
+                                              *self.ignore_alpha_buttons]
 
-        for pane in panes.values():
-            pane.view.pixelClicked.connect(self._on_pixel_clicked)
+        for name, pane in panes.items():
+            pane.view.pixelClicked.connect(
+                lambda x, y, mods, n=name: self._on_pixel_clicked(n, x, y, mods))
+            pane.view.emptyClicked.connect(self._on_empty_clicked)
+            pane.view.boxSelected.connect(self._on_box)
+        bar = self.viewport.selection_bar
+        bar.moveRequested.connect(self._move_selected_menu)
+        bar.newChannelRequested.connect(lambda: self._move_selected(-1))
+        bar.mergeRequested.connect(lambda: self._merge(list(self.selection.channels)))
+        bar.clearRequested.connect(self.clear_selection)
 
     def _connect_channel_panel(self) -> None:
         c = self.channels
-        c.selectRequested.connect(self.select)
-        c.slotRequested.connect(lambda g, s: self._edit("set_slot", g, s))
-        c.mergeRequested.connect(self._merge)
-        c.splitRequested.connect(self._split)
-        c.moveColorRequested.connect(self._move_color)
+        c.channelClicked.connect(self._on_channel_clicked)
+        c.colorsClicked.connect(self._on_colors_clicked)
+        c.slotRequested.connect(
+            lambda g, s: (p := self.project) and self._change(lambda: p.set_slot(g, s)))
+        c.splitRequested.connect(
+            lambda g: (p := self.project) and self._change(lambda: p.split_group(g)))
+        c.mergeRequested.connect(lambda src, dst: self._merge([dst, src]))
+        c.moveColorsRequested.connect(self._move_colors)
+        c.seeAllRequested.connect(self.show_color_list)
         c.hexClicked.connect(self._on_hex_clicked)
         c.resetColorRequested.connect(self._reset_color)
 
@@ -395,8 +382,13 @@ class MainWindow(QMainWindow):
         for g in (self.alpha_group, self.k_stepper, self.detail):
             g.set_margins(m)
         self.title_bar.apply_theme(m, pal)
+        self.toolbar.apply_theme()
+        self.head.arrange()
         self.channels.apply_theme(m, pal)
         self._restore_sidebar()
+        if self.color_list is not None:
+            self.color_list.apply_theme()
+            self.color_list.sort.refresh()
         W.restyle(self)
 
     def preferences_dialog(self) -> None:
@@ -407,46 +399,88 @@ class MainWindow(QMainWindow):
     def set_status(self, text: str) -> None:
         self.status.setText(text)
 
-    def _project_status(self) -> str:
+    def _status_text(self) -> str:
+        """What the status bar says when there's nothing special to report."""
         p = self.project
         if p is None:
             return "Import an image to start (File > Import image, or Ctrl+O)."
+        if len(self.selection.colors) == 1 and not self.selection.channels:
+            ci = next(iter(self.selection.colors))
+            n = int(p.counts[ci])
+            return (f"#{palette.rgb_to_hex(p.colors[ci])}   {n:,} pixels "
+                    f"({n / max(1, p.total_counted):.2%})   |   "
+                    f"{palette.SLOT_NAMES[p.group_slot[int(p.labels[ci])]]} channel")
         name = p.source_path.name if p.source_path else "image"
         return (f"{name}   {p.width}\u00d7{p.height}, {len(p.colors):,} colors, "
-                f"{p.num_groups} channels   |   {p.fidelity_text()}")
+                f"{p.num_groups} channels   |   {self.fidelity or 'measuring the detail...'}")
+
+    def _update_fidelity(self) -> None:
+        """Work out the "detail kept" numbers: right away when that's quick,
+        else in the background on a copy, so edits never wait for it."""
+        p = self.project
+        if p is None:
+            return
+        if p.fidelity_is_quick:
+            self.fidelity = p.fidelity_text()
+            return
+        self.fidelity = ""
+        if self.stats.busy:                      # _fidelity_done starts the next round
+            return
+        copy = p.detached()
+        self.stats.run(copy.fidelity_text, lambda text: self._fidelity_done(p, copy, text),
+                       lambda _exc: None)
+
+    def _fidelity_done(self, p: ColorMaskProject, copy: ColorMaskProject, text: str) -> None:
+        if p is self.project and np.array_equal(p.labels, copy.labels) and \
+                p.counted_mask is copy.counted_mask:
+            self.fidelity = text
+            p.adopt_caches(copy)
+        else:                                    # edited meanwhile: measure again
+            if p is self.project:
+                p.adopt_caches(copy)
+            self._update_fidelity()
+        if "measuring" in self.status.text():    # don't replace another message
+            self.set_status(self._status_text())
 
     def _on_busy(self, busy: bool) -> None:
         """While a job changes the project, nothing else may: disable controls."""
-        for w in (self.channels, *self.option_widgets):
-            w.setEnabled(not busy)
-        for act in (self.act_open, self.act_load, self.act_export, self.act_undo, self.act_auto):
-            act.setEnabled(not busy)
+        self._sync_actions()
         if busy:
             QGuiApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
             self.set_status(self.jobs.label)
         else:
             QGuiApplication.restoreOverrideCursor()
 
+    def _sync_actions(self) -> None:
+        """Enable exactly what makes sense right now."""
+        idle, has = not self.jobs.busy, self.project is not None
+        for w in (self.channels, self.viewport.selection_bar, *self.option_widgets):
+            w.setEnabled(idle)
+        for on, *things in ((idle, self.act_open, self.toolbar.import_button),
+                            (idle and has, self.act_load, self.act_export, self.act_auto,
+                             self.toolbar.export_button),
+                            (idle and bool(self.undo_stack), self.act_undo, self.toolbar.undo_button),
+                            (idle and bool(self.redo_stack), self.act_redo, self.toolbar.redo_button),
+                            (has, self.act_fit, self.toolbar.fit_button,
+                             self.toolbar.similar_button, self.toolbar.box_button)):
+            for thing in things:
+                thing.setEnabled(on)
+
     def _job_failed(self, what: str):
         def handler(exc: Exception) -> None:
             inform(self, APP_NAME, f"{what} failed:\n{exc}")
-            self.set_status(self._project_status())
+            self.set_status(self._status_text())
         return handler
 
     # ------------------------------------------------------------ refresh --
 
-    def refresh(self, rebuild_panel: bool = True) -> None:
-        """Redraw everything from the project."""
+    def refresh(self) -> None:
+        """Redraw everything from the project (after any edit)."""
         p = self.project
-        if rebuild_panel:
-            self.channels.show_project(p, self.selected)
-        else:
-            self.channels.set_selected(self.selected)
+        self.channels.show_project(p, self.selection)
         has = p is not None
         for name in ("Color Map", "Reconstruction"):
             self.viewport.panes[name].options.setVisible(has)
-        self.act_export.setEnabled(has)
-        self.act_undo.setEnabled(has and bool(self.undo_stack))
         if p is not None:
             s = p.settings
             for b in self.ignore_alpha_buttons:
@@ -462,54 +496,70 @@ class MainWindow(QMainWindow):
         for pane in self.viewport.panes.values():
             pane.set_hint("" if has else "Import an image to start.")
         self.viewport.panes["Original"].options.adjustSize()
-        self.set_status(self._project_status())
+        self._sync_actions()
+        self._update_fidelity()
+        if self.color_list is not None and self.color_list.isVisible() and p is not None:
+            self.color_list.show_channel(p, self.color_list.channel, self.selection)
+        self._selection_changed()
         self.request_render()
 
-    def _render_input(self) -> RenderInput | None:
+    # ---------------------------------------------------------- rendering --
+
+    def request_render(self, views: tuple[str, ...] = TABS) -> None:
+        """Redraw these views in the background. Requests add up: whatever is
+        asked for while a render runs is drawn once when it ends, and a view
+        that isn't showing waits until its tab is turned on."""
+        self._stale.update(views)
+        self._render_next()
+
+    def _render_next(self) -> None:
         p = self.project
         if p is None:
-            return None
-        recon = getattr(p, "output_rgb", p.representative_rgb)
-        return RenderInput(
-            rgba=p.rgba, inverse=p.inverse, labels=p.labels.copy(),
-            mask_lut=np.array([palette.SLOT_RGB[s] for s in p.group_slot], dtype=np.uint8),
-            recon_lut=np.array([recon(g) for g in range(p.num_groups)], dtype=np.uint8),
-            ignore_alpha=p.settings.ignore_alpha, selected=self.selected,
-            views=tuple(self.viewport.visible_names()), generation=self._generation)
-
-    def request_render(self) -> None:
-        """Render the visible views in the background (latest request wins)."""
-        self._generation += 1
-        if self.project is None:
             for pane in self.viewport.panes.values():
                 pane.view.set_image(None)
             return
-        if self.renders.busy:
-            self._render_again = True       # render once more when this one ends
+        views = tuple(n for n in self.viewport.visible_names() if n in self._stale)
+        if self.renders.busy or not views:
             return
-        inp = self._render_input()
-        if inp is None:
-            return
-        self.renders.run(lambda: render_views(inp), self._show_render,
+        self._stale.difference_update(views)
+        inp = render_input(p, views)
+        self.renders.run(lambda: render_views(inp), lambda result: self._show_render(p, result),
                          self._job_failed("Drawing the image"), "Drawing...")
 
-    def _show_render(self, result: dict) -> None:
-        if self._render_again or result["generation"] != self._generation:
-            self._render_again = False
-            self._generation -= 1           # request_render bumps it again
-            self.request_render()
-            return
-        overlay = result.get("overlay")
-        for name, pane in self.viewport.panes.items():
-            if name in result:
-                if not pane.view.set_image(result[name]):
+    def _show_render(self, p: ColorMaskProject, result: dict[str, QImage]) -> None:
+        if p is self.project:                    # (not if another image was opened meanwhile)
+            for name, image in result.items():
+                pane = self.viewport.panes[name]
+                if not pane.view.set_image(image):
                     pane.set_hint("This image is too large for the graphics driver to show "
                                   "(it can still be processed and exported).")
-                pane.view.set_overlay(overlay)
-        # A newly shown pane joins the others' zoom and position.
-        for name in self.viewport.visible_names():
-            self.viewport.sync.match(self.viewport.panes[name].view)
-            break
+            # A newly shown pane joins the others' zoom and position.
+            for name in self.viewport.visible_names():
+                self.viewport.sync.match(self.viewport.panes[name].view)
+                break
+        self._render_next()
+
+    def _update_overlay(self) -> None:
+        """Darken everything that isn't selected (latest request wins)."""
+        p = self.project
+        if p is None or not self.selection:
+            for pane in self.viewport.panes.values():
+                pane.view.set_overlay(None)
+        if self.overlays.busy:
+            self._overlay_again = True           # once more when this one ends
+        elif p is not None and self.selection:
+            lit = self.selection.lit(p.labels)
+            self.overlays.run(lambda: render_overlay(p.inverse, lit, p.width, p.height),
+                              self._show_overlay, self._job_failed("Drawing the selection"))
+
+    def _show_overlay(self, image: QImage) -> None:
+        if self._overlay_again:                  # the selection changed: this one is outdated
+            self._overlay_again = False
+            self._update_overlay()
+            return
+        pixmap = QPixmap.fromImage(image)
+        for pane in self.viewport.panes.values():
+            pane.view.set_overlay(pixmap)
 
     def fit_views(self) -> None:
         for name in self.viewport.visible_names():
@@ -531,7 +581,7 @@ class MainWindow(QMainWindow):
             return                          # still building the window
         self._apply_tabs()
         if on:
-            self.request_render()
+            self._render_next()             # draws it if it's out of date
 
     # -------------------------------------------------------- open / save --
 
@@ -557,13 +607,15 @@ class MainWindow(QMainWindow):
         def work() -> ColorMaskProject:
             project = ColorMaskProject.from_file(path, settings)
             project.auto_group()
-            project.fidelity_report()          # computes and caches the slow part here
             return project
 
         def done(project: ColorMaskProject) -> None:
             self.project = project
-            self.selected = None
-            self.undo_stack = []
+            self.selection.clear()
+            self._similar = None
+            self.undo_stack, self.redo_stack = [], []
+            if self.color_list is not None:
+                self.color_list.hide()
             self.prefs.last_dir = str(Path(path).parent)
             for pane in self.viewport.panes.values():
                 pane.view.set_image(None)       # the next image fits itself to the view
@@ -580,17 +632,27 @@ class MainWindow(QMainWindow):
                                               "ColorMask projects (*.cmproj.json);;All files (*.*)")
         if not path:
             return
-        self._push_undo()
-        try:
-            missing = self.project.apply_project(path)
-        except Exception as exc:
-            self.undo_stack.pop()
-            inform(self, APP_NAME, f"Could not load the project:\n{exc}")
+        self.load_project(path)
+
+    def load_project(self, path: str | Path) -> None:
+        p = self.project
+        if p is None:
             return
-        self.selected = None
-        self.refresh()
-        self.set_status(f"Project applied. {missing} colors not in the project were "
-                        "matched to the nearest channel.   |   " + self.project.fidelity_text())
+
+        def apply() -> int:
+            try:
+                return p.apply_project(path)
+            except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+                raise RuntimeError(f"{Path(path).name} can't be used: {exc}") from exc
+
+        def loaded(missing: int) -> None:
+            self.selection.clear()
+            # After the window has redrawn, which sets its own status text.
+            QTimer.singleShot(0, lambda: self.set_status(
+                f"Project applied. {missing:,} colors not in the project were "
+                "matched to the nearest channel."))
+
+        self._change(apply, loaded, background=self._is_big(), label="Loading the project...")
 
     def export_dialog(self) -> None:
         p = self.project
@@ -615,106 +677,252 @@ class MainWindow(QMainWindow):
 
     # -------------------------------------------------------------- edits --
 
-    def _push_undo(self) -> None:
-        if self.project is not None:
-            self.undo_stack.append(self.project.snapshot())
-            del self.undo_stack[:-UNDO_LIMIT]
+    def _change(self, edit: Callable[[], Any], then: Callable[[Any], None] | None = None,
+                background: bool = False, label: str = "Updating...") -> None:
+        """Run ``edit()`` (which changes the project) as one undo step.
 
-    def _edit(self, method: str, *args) -> bool:
-        """Run a project edit with undo; show problems in the status bar."""
+        If it raises, the project goes back to how it was and the message is
+        shown. ``background``: run it on a worker thread, with the controls
+        disabled meanwhile. ``then(result)`` runs before the window redraws.
+        """
         p = self.project
         if p is None or self.jobs.busy:
-            return False
-        self._push_undo()
-        try:
-            getattr(p, method)(*args)
-        except ValueError as exc:            # e.g. "all 8 channels are in use"
-            self.undo_stack.pop()
-            self.set_status(str(exc))
-            return False
-        self.refresh()
-        return True
-
-    def _merge(self, src: int, dst: int) -> None:
-        # After the merge, channel numbers above src shift down by one.
-        target = dst - 1 if dst > src else dst
-        if self._edit("merge_groups", src, dst):
-            self.select(target)
-
-    def _split(self, g: int) -> None:
-        if self._edit("split_group", g):
-            self.select(g)
-
-    def _move_color(self, color_index: int, dst: int) -> None:
-        if dst < 0:
-            if self._edit("new_group_from_colors", [color_index]) and self.project:
-                self.select(int(self.project.labels[color_index]))
-        else:
-            self._edit("move_color", color_index, dst)
-
-    def undo(self) -> None:
-        if self.project is None or not self.undo_stack or self.jobs.busy:
             return
-        self.project.restore(self.undo_stack.pop())
-        if self.selected is not None and self.selected >= self.project.num_groups:
-            self.selected = None
-        self.refresh()
+        before = p.snapshot()
 
-    def auto_assign(self, k: int | None = None, detail: float | None = None) -> None:
-        p = self.project
-        if p is None:
-            return
-        self._push_undo()
-        self.selected = None
-
-        def work() -> None:
-            p.auto_group(k=k, detail_balance=detail)
-            p.fidelity_report()
-
-        def failed(exc: Exception) -> None:
-            self.undo_stack.pop()
-            self._job_failed("Auto Assign")(exc)
+        def done(result: Any) -> None:
+            self.undo_stack.append(before)
+            del self.undo_stack[:-UNDO_LIMIT]
+            self.redo_stack.clear()
+            self._follow(before.labels)
+            if then is not None:
+                then(result)
             self.refresh()
 
-        if not self.jobs.run(work, lambda _r: self.refresh(), failed, "Assigning channels..."):
-            self.undo_stack.pop()
+        def failed(exc: Exception) -> None:
+            p.restore(before)
+            self._sync_actions()
+            if isinstance(exc, ValueError):      # a rule, e.g. "all 8 channels are in use"
+                self.set_status(str(exc))
+            else:
+                self._job_failed("This change")(exc)
+
+        if background:
+            self.jobs.run(edit, done, failed, label)
+            return
+        try:
+            result = edit()
+        except Exception as exc:
+            failed(exc)
+        else:
+            done(result)
+
+    def _is_big(self) -> bool:
+        """Do steps that look at every pixel take noticeably long?"""
+        return self.project is not None and self.project.width * self.project.height > 4_000_000
+
+    def _follow(self, old_labels: np.ndarray) -> None:
+        """Keep the same things selected (and listed) though channel numbers moved."""
+        assert self.project is not None
+        self.selection.follow(old_labels, self.project.labels)
+        self._similar = None
+        if self.color_list is not None:
+            listed = Selection([self.color_list.channel])
+            listed.follow(old_labels, self.project.labels)
+            if listed.channels:
+                self.color_list.channel = listed.channels[0]
+
+    def _step(self, source: list[Snapshot], target: list[Snapshot]) -> None:
+        """Undo and redo: swap the current state with one from ``source``."""
+        p = self.project
+        if p is None or not source or self.jobs.busy:
+            return
+        now, goal = p.snapshot(), source.pop()
+
+        def done(_result: Any = None) -> None:
+            target.append(now)
+            self._follow(now.labels)
+            self.refresh()
+
+        # Only an alpha change looks at every pixel again.
+        if self._is_big() and replace(now.settings, k=0) != replace(goal.settings, k=0):
+            self.jobs.run(lambda: p.restore(goal), done, self._job_failed("Undo"), "Updating...")
+        else:
+            p.restore(goal)
+            done()
+
+    def undo(self) -> None:
+        self._step(self.undo_stack, self.redo_stack)
+
+    def redo(self) -> None:
+        self._step(self.redo_stack, self.undo_stack)
+
+    def _merge(self, groups: list[int]) -> None:
+        """Merge channels into the first one."""
+        if (p := self.project) is not None:
+            self._change(lambda: p.merge_many(groups))
+
+    def _move_colors(self, idx: np.ndarray, dst: int) -> None:
+        """Move colors to a channel (-1 = a new one)."""
+        if (p := self.project) is not None:
+            self._change(lambda: p.new_group_from_colors(idx) if dst < 0 else p.move_colors(idx, dst))
+
+    def _move_selected(self, dst: int) -> None:
+        if len(idx := self._selected_colors()):
+            self._move_colors(idx, dst)
+
+    def _move_selected_menu(self, button: QWidget) -> None:
+        if self.project is not None and len(idx := self._selected_colors()):
+            move_menu(self, self.project, idx,
+                      lambda dst: self._move_colors(idx, dst)).show_below(button)
+
+    def auto_assign(self, k: int | None = None, detail: float | None = None) -> None:
+        if (p := self.project) is not None:
+            self._change(lambda: p.auto_group(k=k, detail_balance=detail),
+                         lambda _r: self.selection.clear(),
+                         background=True, label="Assigning channels...")
 
     def _on_ignore_alpha(self, on: bool) -> None:
-        if self.project is None:
-            return
-        self.project.set_alpha_options(ignore_alpha=on)
-        self.refresh()
+        if (p := self.project) is not None:
+            self._change(lambda: p.set_alpha_options(ignore_alpha=on), background=self._is_big())
 
     def _on_alpha_cutoff(self) -> None:
-        p = self.project
-        if p is None or p.settings.alpha_threshold == self.alpha_spin.value():
-            return
-        p.set_alpha_options(alpha_threshold=self.alpha_spin.value())
-        self.refresh()
+        p, cutoff = self.project, self.alpha_spin.value()
+        if p is not None and p.settings.alpha_threshold != cutoff:
+            self._change(lambda: p.set_alpha_options(alpha_threshold=cutoff),
+                         background=self._is_big())
 
     # ---------------------------------------------------------- selection --
 
-    def select(self, g: int | None) -> None:
-        if self.project is None or (g is not None and not 0 <= g < self.project.num_groups):
-            g = None
-        self.selected = None if g == self.selected else g
-        self.refresh(rebuild_panel=False)
+    def _selection_changed(self, reveal: int | None = None) -> None:
+        """Show the selection everywhere. ``reveal``: scroll to this channel."""
+        p = self.project
+        if p is None:
+            self.selection.clear()
+        self.channels.set_selection(self.selection, reveal)
+        if self.color_list is not None and self.color_list.isVisible():
+            self.color_list.set_selection(self.selection)
+        text = ""
+        if p is not None and self.selection:
+            share = p.counts[self.selection.lit(p.labels)].sum() / max(1, p.total_counted)
+            text = f"{self.selection.describe()}, {share:.1%} of pixels"
+        self.viewport.show_selection(text, can_merge=len(self.selection.channels) > 1)
+        self._update_overlay()
+        self.set_status(self._status_text())
 
-    def _on_pixel_clicked(self, x: int, y: int) -> None:
+    def _selected_colors(self) -> np.ndarray:
+        """Every color that's selected, by itself or through its channel."""
+        if self.project is None or not self.selection:
+            return np.zeros(0, dtype=np.int64)
+        return np.flatnonzero(self.selection.lit(self.project.labels))
+
+    def clear_selection(self) -> None:
+        self.selection.clear()
+        self._similar = None
+        self._selection_changed()
+
+    def _on_escape(self) -> None:
+        """Esc: first deselect, then put the tool away."""
+        if self.selection:
+            self.clear_selection()
+        else:
+            self.toolbar.set_tool(PICK)
+
+    def _on_channel_clicked(self, g: int, mods: Qt.KeyboardModifier) -> None:
+        self._similar = None
+        self.selection.click_channel(g, add=is_shift(mods))
+        self._selection_changed()
+
+    def _on_colors_clicked(self, idx: np.ndarray, mods: Qt.KeyboardModifier) -> None:
         if self.project is not None:
-            g = self.project.group_at_pixel(x, y)
-            self.selected = None             # clicking always selects (never toggles off)
-            self.select(g)
+            self._similar = None
+            self.selection.click_colors(self.project.labels, idx, add=is_shift(mods),
+                                        via_channel=False)
+            self._selection_changed()
+
+    def _on_pixel_clicked(self, view: str, x: int, y: int, mods: Qt.KeyboardModifier) -> None:
+        p = self.project
+        if p is None or self.jobs.busy:
+            return
+        ci, add = p.color_at_pixel(x, y), is_shift(mods)
+        g = int(p.labels[ci])
+        if self.toolbar.tool() == SIMILAR:
+            before = Selection(list(self.selection.channels), set(self.selection.colors))
+            self._similar = (before, ci, add)
+            self._pick_similar()
+        elif view == "Original":
+            self._similar = None
+            self.selection.click_colors(p.labels, [ci], add=add)
+        else:
+            self._similar = None
+            self.selection.click_channel(g, add=add)
+        self._selection_changed(reveal=g if self.selection else None)
+
+    def _pick_similar(self) -> None:
+        """(Re)do the last Select similar click with the slider's tolerance."""
+        if self.project is None or self._similar is None:
+            return
+        before, ci, add = self._similar
+        self.selection = Selection(list(before.channels), set(before.colors))
+        self.selection.click_colors(
+            self.project.labels, self.project.similar_colors(ci, self.toolbar.tolerance.value()),
+            add=add, only_add=True, via_channel=False)
+
+    def _on_tolerance(self, _value: float) -> None:
+        if self._similar is not None:
+            # Dragging the slider should widen the pick, never clear it.
+            before, ci, add = self._similar
+            self._similar = (before if add else Selection(), ci, add)
+            self._pick_similar()
+            self._selection_changed()
+
+    def _on_box(self, x0: int, y0: int, x1: int, y1: int, mods: Qt.KeyboardModifier) -> None:
+        p = self.project
+        if p is None or self.jobs.busy:
+            return
+        self._similar = None
+        if not is_shift(mods):
+            self.selection.clear()               # a new box always starts over
+        self.selection.click_colors(p.labels, p.colors_in_box(x0, y0, x1, y1), add=True, only_add=True)
+        self._selection_changed()
+
+    def _on_empty_clicked(self, mods: Qt.KeyboardModifier) -> None:
+        if self.selection and not is_shift(mods):
+            self.clear_selection()
+
+    def _on_tool(self, tool: str) -> None:
+        for pane in self.viewport.panes.values():
+            pane.view.set_tool(tool)
+
+    def show_color_list(self, g: int) -> None:
+        """The "See all" window for channel ``g``."""
+        if self.project is None:
+            return
+        if self.color_list is None:
+            d = self.color_list = ColorListDialog(self)
+            d.colorsClicked.connect(self._on_colors_clicked)
+            d.clearRequested.connect(self.clear_selection)
+            d.moveRequested.connect(self._move_selected_menu)
+            d.menuRequested.connect(self._color_menu_at)
+        self.color_list.search.clear()
+        self.color_list.show_channel(self.project, g, self.selection)
+        self.color_list.show()
+        self.color_list.raise_()
+
+    def _color_menu_at(self, idx: np.ndarray, pos: QPoint) -> None:
+        if self.project is not None:
+            menu = move_menu(self, self.project, idx, lambda dst: self._move_colors(idx, dst))
+            menu.exec(pos)
+            menu.deleteLater()
 
     # ------------------------------------------------------ channel colors --
 
-    def _on_hex_clicked(self, g: int, modifiers) -> None:
+    def _on_hex_clicked(self, g: int, modifiers: Qt.KeyboardModifier) -> None:
         p = self.project
         if p is None:
             return
-        out = getattr(p, "output_rgb", p.representative_rgb)
-        hex_code = palette.rgb_to_hex(out(g))
-        if modifiers & Qt.KeyboardModifier.ShiftModifier:
+        if is_shift(modifiers):
+            hex_code = palette.rgb_to_hex(p.output_rgb(g))
             QGuiApplication.clipboard().setText(hex_code)
             self.set_status(f"Copied {hex_code} ({palette.SLOT_PARAM[p.group_slot[g]]}) "
                             "to the clipboard.")
@@ -783,7 +991,6 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         self.channels.preview.hide()
         self.jobs.wait(30_000)                # let a running export finish writing
-        self.renders.wait(30_000)
         super().closeEvent(event)
 
 
@@ -793,17 +1000,19 @@ HELP_TEXT = """\
 
 2. Adjust the channels on the left:
    - Merge Channel / Split Channel.
-   - Hover a color swatch to see it bigger; click it to move that color to
-     another channel.
+   - Hover a color swatch to see it bigger, click it to highlight its pixels,
+     right-click it to move it to another channel.
    - Click a channel's letter badge to change which mask color it uses.
    - Shift+click the hex card to copy the hex code.
 
 3. The tabs at the top right show the Original, the Color Map (the mask) and
    the Reconstruction (the final look). Turn on several to compare them side
-   by side. Click a pixel to select its channel.
+   by side. Click a pixel in the Original to highlight its color, or in the
+   other views to select its channel. Shift+click selects several. Click it
+   again, beside the image, or press Esc to deselect.
 
 4. File > Export (Ctrl+S). Import the _mask image into Unreal and paste each
    hex from _colors.txt into its material parameter.
 
 Viewport: mouse wheel zooms, middle-drag or Shift+drag pans, F fits.
-Ctrl+Z undoes."""
+Ctrl+Z undoes, Ctrl+Y redoes."""

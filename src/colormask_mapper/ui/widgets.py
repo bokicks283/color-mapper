@@ -192,6 +192,7 @@ class RoundMenu(QMenu):
     def show_below(self, anchor: QWidget) -> None:
         """Open under ``anchor`` and wait until something is picked."""
         self.exec(anchor.mapToGlobal(QPoint(0, anchor.height() + 4)))
+        self.deleteLater()                       # made for this one use
 
 
 class PillSelect(QPushButton):
@@ -369,12 +370,15 @@ class LabeledSlider(PillGroup):
     moved = Signal(float)
 
     def __init__(self, text: str, maximum: float, step: float, value: float,
-                 tooltip: str = "", parent: QWidget | None = None):
+                 tooltip: str = "", parent: QWidget | None = None, minimum: float = 0,
+                 decimals: int = 1, suffix: str = ""):
         super().__init__(text, parent)
         self._steps_per_unit = round(1 / step)
+        self._decimals, self._suffix = decimals, suffix
         self.slider = QSlider(Qt.Orientation.Horizontal)
-        self.slider.setRange(0, round(maximum * self._steps_per_unit))
-        self.slider.setPageStep(max(1, self._steps_per_unit // 2))
+        self.slider.setRange(round(minimum * self._steps_per_unit),
+                             round(maximum * self._steps_per_unit))
+        self.slider.setPageStep(max(1, (self.slider.maximum() - self.slider.minimum()) // 10))
         self.slider.setMinimumWidth(110)
         self.value_label = label()
         self.value_label.setMinimumWidth(28)
@@ -393,10 +397,13 @@ class LabeledSlider(PillGroup):
         self.slider.blockSignals(True)       # a programmatic change isn't a user edit
         self.slider.setValue(round(value * self._steps_per_unit))
         self.slider.blockSignals(False)
-        self.value_label.setText(f"{self.value():.1f}")
+        self._show_value()
+
+    def _show_value(self) -> None:
+        self.value_label.setText(f"{self.value():.{self._decimals}f}{self._suffix}")
 
     def _on_change(self, _raw: int) -> None:
-        self.value_label.setText(f"{self.value():.1f}")
+        self._show_value()
         self.moved.emit(self.value())
         if not self.slider.isSliderDown():   # click on the track / arrow keys
             self.committed.emit(self.value())
@@ -453,7 +460,8 @@ class ColorDot(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)   # smooth circle edges
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         if self._outline is not None:
-            p.setPen(QPen(self._outline, 2))
+            r.adjust(0.5, 0.5, -0.5, -0.5)
+            p.setPen(QPen(self._outline, 3))
         else:
             p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(self._color)
