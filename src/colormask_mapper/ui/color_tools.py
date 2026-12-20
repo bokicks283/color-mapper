@@ -1,7 +1,8 @@
 """color_tools.py - the windows that change colors and alpha.
 
 - :class:`ColorPicker`: pick one color (a channel's output color, or the
-  tint of Color Shift).
+  tint of Color Shift). For a channel it has a dropper, to take the color
+  from the original image (dropper.py).
 - :class:`ColorShiftDialog`: tint, hue, saturation and brightness for one,
   several or all channels at once. It stays open next to the main window.
 - :class:`AlphaPanel`: the small panel under the "Alpha edits" pill.
@@ -14,12 +15,12 @@ makes it an edit, so Cancel simply drops the preview.
 from __future__ import annotations
 
 import colorsys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import (QColor, QHideEvent, QLinearGradient, QMouseEvent, QPainter, QPainterPath,
-                           QPaintEvent, QPen)
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, Signal
+from PySide6.QtGui import (QColor, QHideEvent, QKeyEvent, QLinearGradient, QMouseEvent, QPainter,
+                           QPainterPath, QPaintEvent, QPen)
 from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
 from .. import palette
@@ -29,7 +30,10 @@ from . import theme
 from . import widgets as W
 from .channel_panel import BADGE, letter_color, slot_title
 from .dialogs import AppDialog
+from .dropper import ColorDropper, Sample
 from .theme import FONT_LETTER
+from .toolbar import ToolButton
+from .viewport import ImageView
 
 
 def line_up(sliders: list[W.LabeledSlider]) -> None:
@@ -236,12 +240,65 @@ class ColorPicker(AppDialog):
         row.addWidget(self.new_dot)
         row.addSpacing(m.px(8))
         row.addWidget(self.hex_box, 1)
+        self.dropper: ColorDropper | None = None
+        self.dropper_button = ToolButton(
+            "dropper", "Color dropper: click in the Original view to use a color of the texture.\n"
+                       "The wheel zooms, middle-drag or Shift+drag pans. Esc puts the dropper away.",
+            checkable=True)
+        self.dropper_button.hide()               # (see add_dropper)
+        self.dropper_button.toggled.connect(self._use_dropper)
+        row.addWidget(self.dropper_button)
         self.body.addWidget(self.square)
         self.body.addWidget(self.hue_bar)
         self.body.addWidget(self.opacity)
         self.body.addLayout(row)
         self.add_buttons()
         self._show(update_hex=True)
+
+    def add_dropper(self, view: ImageView, sample: Sample, before: Callable[[], None]) -> None:
+        """Offer the color dropper on ``view``. ``sample`` gives the color of
+        a pixel (see :class:`ColorDropper`). ``before`` is called when the
+        dropper is taken, to make sure the view is on."""
+        self.dropper = ColorDropper(self, view, sample)
+        self.dropper.picked.connect(self.set_color)     # (keeps the opacity)
+        self._before_dropper = before
+        self.dropper_button.show()
+
+    def _use_dropper(self, on: bool) -> None:
+        if self.dropper is None:
+            return
+        if on:
+            self._before_dropper()
+            self._uncover(self.dropper.view_area())
+            self.dropper.start()
+        else:
+            self.dropper.hide()
+
+    def _uncover(self, area: QRect) -> None:
+        """Move aside if the window is on top of ``area``: to the corner of
+        the main window where it covers the least of it."""
+        box, parent = self.frameGeometry(), self.parentWidget()
+
+        def covered(corner: QPoint) -> int:
+            part = QRect(corner, box.size()).intersected(area)
+            return part.width() * part.height() if part.isValid() else 0
+        if parent is None or not covered(box.topLeft()):
+            return
+        window = parent.window()
+        room = QRect(window.mapToGlobal(QPoint(0, 0)), window.size())
+        right, bottom = room.right() - box.width(), room.bottom() - box.height()
+        self.move(min((box.topLeft(), QPoint(room.left(), bottom), QPoint(right, bottom),
+                       room.topLeft(), QPoint(right, room.top())), key=covered))
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Escape and self.dropper_button.isChecked():
+            self.dropper_button.setChecked(False)       # the next Esc closes the window
+        else:
+            super().keyPressEvent(event)
+
+    def done(self, result: int) -> None:
+        self.dropper_button.setChecked(False)
+        super().done(result)
 
     def color(self) -> palette.RGB:
         return self._rgb

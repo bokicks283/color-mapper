@@ -1132,6 +1132,14 @@ class MainWindow(QMainWindow):
                              p.output_rgb(g), p.representative_rgb(g), self, p.output_alpha[g])
         picker.bar.set_icon(badge_icon(p.group_slot[g]))
         picker.changed.connect(lambda rgba: self._preview_colors({g: rgba}))
+
+        def sample(x: int, y: int) -> palette.RGB | None:
+            """What the dropper takes: the texture's own color, also where a
+            selection dims the view. Invisible pixels have none."""
+            red, green, blue = (int(c) for c in p.rgba[y, x, :3])
+            return (red, green, blue) if p.alpha_at_pixel(x, y) else None
+        picker.add_dropper(self.viewport.panes["Original"].view, sample,
+                           lambda: self.tab_buttons["Original"].setChecked(True))
         picked = picker.exec() == ColorPicker.DialogCode.Accepted
         rgb, alpha = picker.color(), picker.alpha()
         picker.deleteLater()
@@ -1362,7 +1370,8 @@ HELP_TEXT = """\
      right-click it to move it to another channel.
    - Click a channel's letter badge to change which mask color it uses.
    - Click the hex card to change the channel's color and opacity, Shift+click
-     it to copy the color code, right-click it to reset.
+     it to copy the color code, right-click it to reset. The dropper in the
+     color window takes a color from the Original view.
    - Drag a channel up or down to reorder the list. The mask stays the same.
 
 3. The tabs at the top right show the Original, the Color Map (the mask), the

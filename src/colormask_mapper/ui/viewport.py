@@ -208,11 +208,33 @@ class ImageView(QGraphicsView):
     def wheelEvent(self, event: QWheelEvent) -> None:
         if not self.has_image():
             return
-        steps = event.angleDelta().y() / 120          # one notch = 120
-        factor = 1.25 ** steps
-        new = max(min(MIN_ZOOM, self.zoom()), min(MAX_ZOOM, self.zoom() * factor))
+        new = self._zoomed(event.angleDelta().y() / 120)     # one notch = 120
         self.scale(new / self.zoom(), new / self.zoom())
         self.viewChanged.emit()
+
+    def _zoomed(self, steps: float) -> float:
+        """The zoom after ``steps`` notches of the wheel, within the limits."""
+        return max(min(MIN_ZOOM, self.zoom()), min(MAX_ZOOM, self.zoom() * 1.25 ** steps))
+
+    def zoom_at(self, pos: QPointF, steps: float) -> None:
+        """Zoom like the wheel does, but around ``pos`` instead of the mouse.
+        (For the color dropper: Qt only zooms around the mouse if no other
+        window is on top of the view.)"""
+        if not self.has_image():
+            return
+        fixed = self._scene_point(pos)           # this spot stays where it is
+        self._syncing = True                     # (report one change, at the end)
+        zoom = self._zoomed(steps)
+        self.setTransform(QTransform.fromScale(zoom, zoom))
+        self.pan_by(pos - self.viewportTransform().map(fixed))
+        self._syncing = False
+        self.viewChanged.emit()
+
+    def pan_by(self, delta: QPointF) -> None:
+        """Move the image by ``delta`` screen pixels."""
+        h, v = self.horizontalScrollBar(), self.verticalScrollBar()
+        h.setValue(h.value() - round(delta.x()))
+        v.setValue(v.value() - round(delta.y()))
 
     def set_tool(self, tool: str) -> None:
         """"pick", "similar" or "box" (see toolbar.py)."""
@@ -229,6 +251,16 @@ class ImageView(QGraphicsView):
         """The image pixel under a mouse position (may lie outside the image)."""
         p = self.item.mapFromScene(self.mapToScene(pos.toPoint()))
         return math.floor(p.x()), math.floor(p.y())
+
+    def image_pixel(self, pos: QPointF) -> tuple[int, int] | None:
+        """The image pixel under a mouse position, or None beside the image."""
+        (x, y), (w, h) = self._pixel_at(pos), self._image_size
+        return (x, y) if 0 <= x < w and 0 <= y < h else None
+
+    def _scene_point(self, pos: QPointF) -> QPointF:
+        """Like ``mapToScene``, but without rounding to whole screen pixels."""
+        inverse, _ok = self.viewportTransform().inverted()
+        return inverse.map(pos)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         event.accept()
@@ -248,11 +280,8 @@ class ImageView(QGraphicsView):
                 elif mods & Qt.KeyboardModifier.ShiftModifier:
                     self._start_pan(start)
         if self._pan_from is not None:
-            delta = event.position() - self._pan_from
+            self.pan_by(event.position() - self._pan_from)
             self._pan_from = event.position()
-            h, v = self.horizontalScrollBar(), self.verticalScrollBar()
-            h.setValue(h.value() - round(delta.x()))
-            v.setValue(v.value() - round(delta.y()))
             event.accept()
             return
         super().mouseMoveEvent(event)

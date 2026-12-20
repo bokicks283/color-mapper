@@ -125,6 +125,15 @@ class ToolButton(QAbstractButton):
             for row in range(3):
                 for col in range(3):
                     p.drawEllipse(QPointF(.34 + .16 * col, .34 + .16 * row), .055, .055)
+        elif kind == "dropper":                  # an eyedropper, its tip at the bottom left
+            p.save()
+            p.translate(.50, .50)
+            p.rotate(45)                         # drawn upright, then tilted
+            line((-.06, -.06), (-.06, .16), (0, .25), (.06, .16), (.06, -.06))      # the glass tube
+            line((-.12, -.07), (.12, -.07))      # the collar
+            p.setBrush(pen.color())              # the rubber bulb
+            p.drawRoundedRect(QRectF(-.05, -.25, .10, .15), .05, .05)
+            p.restore()
         elif kind == "similar":                  # a magic wand with sparkles
             line((.29, .71), (.54, .46))
             for x, y, r in ((.65, .35, .09), (.41, .32, .05), (.69, .60, .05)):
