@@ -2,11 +2,11 @@
 
 ![The editor](images/editor_dark.png)
 
-On the left are the **channels**: up to 8, one for each mask color. On the right are the **views** of your texture, with the **toolbar** above them. The bar at the bottom shows what's open, how faithful the result is, and details about what you click.
+On the left are the **channels**: up to 8, one for each mask color. On the right are the **views** of your texture, with the **toolbar** and the tabs above them. The bar at the bottom shows what's open, how faithful the result is, and details about what you click.
 
 **Contents**
 - [The basic steps](#the-basic-steps)
-- [The toolbar](#the-toolbar)
+- [The tools](#the-tools)
 - [Views](#views)
 - [Auto Assign](#auto-assign)
 - [Channels](#channels)
@@ -22,27 +22,29 @@ On the left are the **channels**: up to 8, one for each mask color. On the right
 
 ## The basic steps
 
-1. **Import** a texture with the first button next to the menus or **Ctrl+O**. Its colors are sorted into channels right away.
+1. **Import** a texture with the first button of the toolbar or **Ctrl+O**. Its colors are sorted into channels right away.
 2. **Compare** the views, and adjust the channels where you want something else.
 3. **Export** with **Ctrl+E**, then follow the [Unreal guide](UNREAL_GUIDE.md).
 4. **Save the project** with **Ctrl+S** if you may want to change it later.
 
-## The toolbar
+## The tools
 
-**Import, Export, Undo** and **Redo** are next to the menus at the top. The tools for the image are above the views:
+Tools that matter for all views are in the toolbar beside the tabs. Tools that belong to one view are on that view, and show only while its tab is on.
 
-| Group | Tools |
+| Where | Tools |
 |---|---|
-| Select | [Select similar, Box select](#selecting), [All colors](#all-colors), fit the image to the view |
-| Channels | [number of channels, Detail, Auto Assign](#auto-assign) |
-| Alpha | [what the alpha means, Cutoff, Alpha edits](#alpha) |
-| Color | [Color Shift, Reset colors](#changing-colors) |
+| Toolbar | Import, Export, Undo, Redo, [Select similar, Box select](#selecting), [All colors](#all-colors), [Fit, Split](#views), [what the alpha means](#alpha) |
+| **Color Map** view | [number of channels, Detail, Auto Assign](#auto-assign) |
+| **Reconstruction** view | [Color Shift, Reset colors](#changing-colors) |
+| **Alpha** view | [Cutoff, Alpha edits](#cutoff-and-edits) |
+
+**Auto Assign**, **Color Shift** and **Alpha edits** are also in the **Edit** menu. The last two turn on their view if it's off.
 
 Hover any tool to see what it does and its shortcut. If a tool is grey, that also tells you why.
 
 ## Views
 
-The tabs on top of the views turn each view on or off. With several on, they share the space, and zoom and pan together.
+The tabs on top of the views turn each view on or off. With several on, they zoom and pan together.
 
 | View | Shows |
 |---|---|
@@ -53,7 +55,17 @@ The tabs on top of the views turn each view on or off. With several on, they sha
 
 - **Zoom:** mouse wheel
 - **Pan:** drag with the middle button, or Shift+drag with the left one
-- **Fit the image to the view:** the last button of the Select group, or **F**
+- **Fit the image to the view:** the button with the four corners, or **F**. The image stays fitted until you zoom or pan
+
+**Arranging the views**
+
+| Views on | Layout |
+|---|---|
+| 2 | side by side or one above the other. The **Split** button switches between the two |
+| 3 | the first one across the top, the other two below |
+| 4 | one in each corner |
+
+The order follows the tabs, from left to right. **Drag a tab** to move its view to another place. A line shows where it lands, and **Esc** cancels. The app remembers the order and the split.
 
 ## Auto Assign
 
@@ -65,13 +77,16 @@ Importing a texture runs Auto Assign once. It sorts all colors into channels and
 
 Each of these replaces your own channel edits and channel colors. **Ctrl+Z** brings them back.
 
-The bar at the bottom shows how good the result is, always compared with the original colors:
+The bar at the bottom shows how good the result is. Hover a number for an explanation.
 
 | Number | Meaning |
 |---|---|
-| detail kept | how many of the differences between neighboring pixels survive |
-| contrast | how strong those differences are, compared to the original |
-| color error dE | how far colors are off on average. Below about 1 you can't see it |
+| Detail kept | how many of the differences between neighboring pixels survive. Invisible ones count too, so a noisy texture can score low and still look good |
+| Contrast | how strong those differences are, compared to your texture. 100% is the same overall |
+| Color error | how far colors are off on average. Below about 1 you can't see it |
+| 95% under | 95% of the pixels are off by less than this. If it's much higher than the average, some areas are clearly off |
+
+They compare your texture with the Reconstruction in the channels' original colors, so picking other colors doesn't change them.
 
 ## Channels
 
@@ -116,7 +131,7 @@ Two toolbar tools select many colors at once:
 
 With both, hold Shift to add to the selection. To turn a tool off, click its button again, or press **Esc** when nothing is selected.
 
-A bar at the bottom of the views acts on the selection:
+A bar at the bottom of the views shows how many pixels are selected, with their share of all pixels that count, and acts on the selection:
 
 - **Move to...** puts the selected colors into a channel.
 - **New channel** gives them a channel of their own.
@@ -147,7 +162,7 @@ Every channel starts with the average of its original colors. If you change that
 
 **Opacity** makes a channel's color see-through. It becomes the last two digits of the color code, the way Unreal writes it (`B6413166` = 40%), and shows in the Reconstruction view on top of the texture's own alpha. How to use it in a material is in the [Unreal guide](UNREAL_GUIDE.md#transparency).
 
-**One or more channels:** click **Color Shift** in the toolbar. The Reconstruction view turns on to show the result.
+**One or more channels:** click **Color Shift** on the Reconstruction view, or in the **Edit** menu.
 
 ![Color Shift on two channels](images/color_shift.png)
 
@@ -156,7 +171,7 @@ Every channel starts with the average of its original colors. If you change that
 - **Hue**, **Saturation** and **Brightness** change the existing colors.
 - **Apply** keeps the result, **Cancel** drops it. Nothing is dimmed while this window is open, so you see the real colors.
 
-**Back to the original, solid color:** right-click a hex card. **Reset colors** in the toolbar does it for the selected channels, or for all if none is selected.
+**Back to the original, solid color:** right-click a hex card. **Reset colors** on the Reconstruction view does it for the selected channels, or for all if none is selected.
 
 ## Alpha
 
@@ -176,7 +191,7 @@ The **Alpha** tab shows the alpha that goes into the mask: black is 0, white is 
 
 ### Cutoff and edits
 
-These two only work in Transparency mode:
+These two are on the Alpha view and only work in Transparency mode:
 
 - **Cutoff:** pixels with less alpha than this are treated as empty. They don't count when colors are sorted into channels or coverage is measured, but they keep their alpha in the mask. 0 counts every pixel.
 - **Alpha edits** opens a small panel:

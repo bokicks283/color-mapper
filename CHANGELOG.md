@@ -6,7 +6,9 @@ Version numbers are MAJOR.MINOR.PATCH: the last number goes up for fixes, the mi
 
 ### New
 - **New editor**, rebuilt with Qt: dark and light theme, rounded windows and menus, its own title bar, and adjustable text and UI size.
-- **Split views:** show the original, the color map, the reconstruction and the alpha side by side. They zoom and pan together.
+- **Split views:** show the original, the color map, the reconstruction and the alpha at once, in a grid. They zoom and pan together. Drag the tabs to choose which view goes where.
+- **Tools on the views:** each view has its own tools, and the ones for all views are beside the tabs.
+- **Status bar** with the image's pixel count and an explanation of each result when you hover it.
 - **Select and highlight:** click a swatch or a pixel to highlight exactly that color. Select similar colors, or everything in a box. Shift+click adds to the selection.
 - **Channels with many colors** show grouped shades, and a window lists all colors of a channel or of the whole image, to sort, search and select them.
 - **Reorder channels** by dragging them. This only changes the list, not the mask.

@@ -40,8 +40,8 @@ Where things are in the code, how they work together, and where to add something
 | `app.py` | starts Qt, loads the fonts, opens the window |
 | `main_window.py` | the main window. **Every edit goes through here** |
 | `channel_panel.py` | the list of channels on the left |
-| `viewport.py` | the views, zooming, panning and the box tool |
-| `toolbar.py` | the tools above the views, and how they share the space with the tabs |
+| `viewport.py` | the views and their layout, zooming, panning, the box tool, and placing the tools on the views |
+| `toolbar.py` | the toolbar, the tools of each view, the tabs and dragging them |
 | `selection.py` | what's selected, the click rules, and the bar at the bottom of the views |
 | `render.py` | draws the view images and the dimming, in the background |
 | `color_list.py` | the window with all colors |
@@ -122,9 +122,11 @@ Slow work would freeze the window, so it runs on other threads. The main window 
 
 **A new color or size:** add it to `theme.py`, for both themes. Don't write colors into other files.
 
-**A new tool:** create it in `ToolBar` in `toolbar.py`, with a tooltip, and put it in one of the groups. Connect it in `MainWindow._build_toolbar`, and decide in `_sync_actions` when it's available and what its tooltip says when it isn't.
+**A new tool:** create it in `toolbar.py`, with a tooltip. If it matters for all views, put it in one of the groups of `ToolBar`. If it belongs to one view, put it in `ViewTools` and list it under that view in `by_view`. Connect it in `MainWindow._build_toolbar`, and decide in `_sync_actions` when it's available and what its tooltip says when it isn't.
 
 **A new use for the alpha:** add a mode to `ALPHA_MODES` in `core.py`. `Settings.mask_alpha` and `view_alpha` decide what it does to the mask and the views. Describe it in `ALPHA_TIPS` in `toolbar.py`.
+
+**A new view:** add it to `TABS` in `main_window.py` and draw it in `render.py`. The grid in `viewport.places` has room for four.
 
 **A menu that lists channels:** use `add_channel` from `channel_panel.py`, in the order of `project.order`, so the entries have their colored badges.
 
@@ -144,6 +146,7 @@ Slow work would freeze the window, so it runs on other threads. The main window 
 | `test_ui_selection.py` | clicking, Shift, the tools, the color window |
 | `test_ui_round3.py` | round handles, centered letters, hover scrollbars, size shortcuts, highlighting |
 | `test_ui_round3b.py` | toolbars, tooltips, all colors, dragging channels, transparency, color codes, export names |
+| `test_ui_round4.py` | status bar, layout of the views, dragging tabs, tools on the views |
 | `test_ui_tools.py` | picker, Color Shift, alpha, export, project files |
 
 Tests use images generated in code. **Never add real game textures to the repository.**
