@@ -97,7 +97,7 @@ def test_alpha_threshold_is_configurable():
 
 
 def test_ignore_alpha_makes_everything_opaque():
-    proj = ColorMaskProject(_alpha_image(), Settings(k=8, ignore_alpha=True))
+    proj = ColorMaskProject(_alpha_image(), Settings(k=8, alpha_mode="ignore"))
     proj.auto_group()
     assert proj.num_groups == 2
     assert (np.asarray(proj.render_mask())[..., 3] == 255).all()

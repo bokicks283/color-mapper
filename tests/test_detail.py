@@ -66,7 +66,7 @@ def test_touch_pairs_skip_transparent_pixels():
     proj = ColorMaskProject(Image.fromarray(arr, "RGBA"))
     assert len(proj._touch_pairs()[2]) == 0
     # Changing the alpha policy rebuilds them.
-    proj.set_alpha_options(ignore_alpha=True)
+    proj.set_alpha_options(mode="ignore")
     assert list(proj._touch_pairs()[2]) == [3]
 
 
@@ -182,3 +182,20 @@ def test_project_without_detail_balance_still_loads(tmp_path):
     again.apply_project(path)
     assert again.settings.detail_balance == 1.0
     assert np.array_equal(np.asarray(again.render_mask()), np.asarray(proj.render_mask()))
+
+
+def test_sampled_clustering_is_as_good_as_the_full_one(monkeypatch):
+    """With very many colors k-means only sees a sample; the result must stay close."""
+    from colormask_mapper import core
+    rng = np.random.default_rng(3)
+    points, weights = rng.random((6000, 3)) * 100, rng.integers(1, 50, 6000).astype(float)
+
+    def error(labels):
+        assert len(labels) == len(points)
+        means = np.array([np.average(points[labels == g], axis=0, weights=weights[labels == g])
+                          for g in range(labels.max() + 1)])
+        return np.average(np.linalg.norm(points - means[labels], axis=1), weights=weights)
+    full = core._cluster(points, weights, 32, 0)
+    monkeypatch.setattr(core, "KMEANS_SAMPLE_COLORS", 2000)
+    sampled = core._cluster(points, weights, 32, 0)
+    assert sampled.max() == full.max() and error(sampled) < error(full) * 1.1

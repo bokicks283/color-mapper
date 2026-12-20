@@ -1,0 +1,334 @@
+"""Tests for the Qt editor: viewport, split panes, rendering, channel panel, undo.
+
+These drive the real window "offscreen" (see conftest.py). Slow work runs on
+worker threads, so tests that open an image wait for the job with
+``qtbot.waitUntil`` before checking anything.
+"""
+
+import numpy as np
+import pytest
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtGui import QGuiApplication
+
+from colormask_mapper import palette
+from colormask_mapper.ui.app import make_app
+from colormask_mapper.ui.preferences import Prefs
+from conftest import TWELVE, make_stripes
+
+
+@pytest.fixture(autouse=True, scope="module")
+def app():
+    return make_app()
+
+
+@pytest.fixture
+def window(qtbot, tmp_path):
+    from colormask_mapper.ui.main_window import MainWindow
+    prefs = Prefs(QSettings(str(tmp_path / "prefs.ini"), QSettings.Format.IniFormat))
+    w = MainWindow(prefs, check_updates=False)
+    qtbot.addWidget(w)
+    w.resize(1400, 860)
+    w.show()
+    return w
+
+
+def wait_idle(qtbot, w):
+    """Wait until no job or render is running and the views are drawn."""
+    qtbot.waitUntil(lambda: not w.jobs.busy and not w.renders.busy, timeout=15_000)
+    qtbot.wait(20)
+    qtbot.waitUntil(lambda: not w.renders.busy, timeout=15_000)
+
+
+@pytest.fixture
+def opened(window, qtbot, tmp_path):
+    path = tmp_path / "stripes.png"
+    make_stripes(TWELVE).save(path)
+    window.open_image(path)
+    qtbot.waitUntil(lambda: window.project is not None, timeout=15_000)
+    wait_idle(qtbot, window)
+    return window
+
+
+# -------------------------------------------------------------- render ------
+
+def test_render_views_match_the_project(opened):
+    from colormask_mapper.ui.render import render_input, render_views
+    p = opened.project
+    out = render_views(render_input(p, ("Original", "Color Map", "Reconstruction")))
+    mask = out["Color Map"]
+    assert (mask.width(), mask.height()) == (p.width, p.height)
+    # The first pixel of the mask is the slot color of its channel.
+    g = p.group_at_pixel(0, 0)
+    expected = palette.SLOT_RGB[p.group_slot[g]]
+    c = mask.pixelColor(0, 0)
+    assert (c.red(), c.green(), c.blue()) == expected
+
+
+def test_ignore_alpha_shows_the_original_opaque(window, qtbot, tmp_path):
+    from colormask_mapper.ui.render import render_input, render_views
+
+    def corner_alpha():
+        return render_views(render_input(window.project, ("Original",)))["Original"].pixelColor(0, 0).alpha()
+    alpha = np.full((10, 6 * len(TWELVE)), 255, np.uint8)
+    alpha[:, :6] = 0                                  # first stripe transparent
+    path = tmp_path / "alpha.png"
+    make_stripes(TWELVE, alpha=alpha).save(path)
+    window.open_image(path)
+    qtbot.waitUntil(lambda: window.project is not None, timeout=15_000)
+    wait_idle(qtbot, window)
+    assert corner_alpha() == 0
+    mode = window.toolbar.alpha_mode
+    mode.setCurrentText("Ignore")
+    assert window.project.settings.alpha_mode == "ignore"
+    assert corner_alpha() == 255
+    window.undo()                                     # alpha changes can be undone too
+    assert corner_alpha() == 0 and mode.currentText() == "Transparency"
+
+
+# ------------------------------------------------------------ viewport ------
+
+def test_tabs_split_the_viewport_evenly(opened, qtbot):
+    opened.tab_buttons["Color Map"].setChecked(True)
+    opened.tab_buttons["Reconstruction"].setChecked(True)
+    qtbot.wait(50)
+    names = opened.viewport.visible_names()
+    assert names == ["Original", "Color Map", "Reconstruction"]
+    top, left, right = (opened.viewport.panes[n].geometry() for n in names)
+    assert top.width() == opened.viewport.width() and abs(left.width() - right.width()) <= 1
+    assert abs(top.height() - left.height()) <= 1 and left.height() == right.height()
+
+
+def test_last_tab_cannot_be_turned_off(opened):
+    opened.tab_buttons["Color Map"].setChecked(True)   # turn one on before the others off
+    for name, b in opened.tab_buttons.items():
+        b.setChecked(name == "Color Map")
+    assert opened.viewport.visible_names() == ["Color Map"]
+    opened.tab_buttons["Color Map"].setChecked(False)
+    assert opened.tab_buttons["Color Map"].isChecked()
+
+
+def test_zoom_is_shared_between_panes(opened, qtbot):
+    opened.tab_buttons["Color Map"].setChecked(True)
+    wait_idle(qtbot, opened)
+    a = opened.viewport.panes["Original"].view
+    b = opened.viewport.panes["Color Map"].view
+    assert a.has_image() and b.has_image()
+    a.set_zoom(a.zoom() * 2)
+    a.viewChanged.emit()
+    assert b.zoom() == pytest.approx(a.zoom())
+
+
+def test_wheel_zoom_is_clamped(opened):
+    from colormask_mapper.ui.viewport import MAX_ZOOM
+    view = opened.viewport.panes["Original"].view
+    view.set_zoom(10_000)
+    assert view.zoom() == pytest.approx(MAX_ZOOM)
+
+
+# ------------------------------------------------------- channel panel ------
+
+def test_panel_has_one_row_per_channel(opened):
+    p = opened.project
+    assert len(opened.channels.rows) == p.num_groups
+    card, hexcard = opened.channels.rows[0]
+    assert card.name.text() == palette.SLOT_NAMES[p.group_slot[0]]
+    assert hexcard.text.text().startswith(palette.rgb_to_hex(p.representative_rgb(0)))
+
+
+def test_merge_then_undo(opened):
+    p = opened.project
+    before = p.num_groups
+    opened.channels.mergeRequested.emit(0, 1)
+    assert p.num_groups == before - 1
+    assert len(opened.channels.rows) == before - 1
+    opened.undo()
+    assert p.num_groups == before
+
+
+def test_split_and_move_color(opened):
+    p = opened.project
+    opened.channels.mergeRequested.emit(0, 1)         # make room for new channels
+    n = p.num_groups
+    big = max(range(n), key=lambda g: len(p.groups()[g].member_idx))
+    opened.channels.splitRequested.emit(big)
+    assert p.num_groups == n + 1
+    color = int(p.groups()[0].member_idx[0])
+    dst = 1
+    opened.channels.moveColorsRequested.emit(np.array([color]), dst)
+    assert int(p.labels[color]) == dst or p.num_groups < n + 1   # moved (or emptied & removed)
+
+
+def test_move_color_to_new_channel_when_full_reports(opened):
+    p = opened.project
+    while p.num_groups < 8:
+        big = max(range(p.num_groups), key=lambda g: len(p.groups()[g].member_idx))
+        if len(p.groups()[big].member_idx) < 2:
+            break
+        p.split_group(big)
+    opened.refresh()
+    if p.num_groups == 8:
+        before = len(opened.undo_stack)
+        big = max(p.groups(), key=lambda g: len(g.member_idx))
+        opened.channels.moveColorsRequested.emit(big.member_idx[:1], -1)
+        assert len(opened.undo_stack) == before        # failed edit left no undo step
+        assert opened.status.text()                    # and said why
+
+
+def test_shift_click_hex_copies(opened):
+    p = opened.project
+    opened.channels.hexClicked.emit(0, Qt.KeyboardModifier.ShiftModifier)
+    assert QGuiApplication.clipboard().text() == palette.rgb_to_hex(p.representative_rgb(0))
+
+
+def test_swatch_hover_shows_preview(opened, qtbot):
+    card, _hex = opened.channels.rows[0]
+    dot = card.tray.findChildren(type(card.badge))[0]
+    dot.hovered.emit(True)
+    assert opened.channels.preview.isVisible()
+    dot.hovered.emit(False)
+    assert not opened.channels.preview.isVisible()
+
+
+def test_slot_change_swaps(opened):
+    p = opened.project
+    a, b = p.group_slot[0], p.group_slot[1]
+    opened.channels.slotRequested.emit(0, b)
+    assert (p.group_slot[0], p.group_slot[1]) == (b, a)
+
+
+def test_channels_stepper_reassigns(opened, qtbot):
+    opened.k_stepper.setValue(3)
+    opened.k_stepper.valueChanged.emit(3)
+    wait_idle(qtbot, opened)
+    assert opened.project.num_groups == 3
+    opened.undo()
+    assert opened.project.num_groups == 8
+
+
+def test_busy_disables_editing(opened, qtbot):
+    opened.jobs.run(lambda: None, lambda _r: None, lambda _e: None, "Working...")
+    assert not opened.channels.isEnabled() and not opened.act_open.isEnabled()
+    wait_idle(qtbot, opened)
+    assert opened.channels.isEnabled() and opened.act_open.isEnabled()
+
+
+def test_flow_layout_wraps(qtbot):
+    from PySide6.QtWidgets import QPushButton, QWidget
+    from colormask_mapper.ui.widgets import FlowLayout
+    host = QWidget()
+    qtbot.addWidget(host)
+    lay = FlowLayout(host, spacing=4)
+    for i in range(6):
+        b = QPushButton(f"Button {i}")
+        b.setFixedSize(100, 20)
+        lay.addWidget(b)
+    assert lay.heightForWidth(1000) == 20
+    assert lay.heightForWidth(210) == 3 * 20 + 2 * 4      # two per line
+
+
+# ------------------------------------------------------------- layout ------
+
+def right_edge(widget, window):
+    return widget.mapTo(window, widget.rect().topRight()).x()
+
+
+@pytest.mark.parametrize("ui, font", [(60, 100), (100, 100), (200, 100), (100, 200)])
+def test_card_contents_fit_inside_the_card(opened, qtbot, ui, font):
+    """Nothing is squashed or cut off, at any UI or text size."""
+    opened.prefs.ui_percent, opened.prefs.font_percent = ui, font
+    opened.apply_preferences()
+    qtbot.wait(30)
+    for card, hexcard in opened.channels.rows:
+        assert card.height() == hexcard.height()
+        for w in (card.name_box, card.coverage_box, card.merge, card.split, card.tray_box, card.badge,
+                  card.name, card.coverage, card.tray):
+            spot = w.mapTo(card, w.rect().topLeft())
+            assert card.rect().contains(w.rect().translated(spot)), w
+            if w is not card.tray:
+                assert w.height() >= w.minimumSizeHint().height(), w
+        hexcard.set_color((0xDD, 0xDD, 0xDD, 255), edited=True)
+        for text in (card.name, card.coverage, card.merge, card.split, hexcard.text):
+            assert text.width() >= text.sizeHint().width(), text.text()
+        for dot in card.tray.findChildren(type(card.badge)):
+            assert dot.y() >= 0 and dot.geometry().bottom() < card.tray.height()
+
+
+def test_pill_radius_is_at_most_half_its_height():
+    """Qt draws square corners otherwise (that's why Coverage looked like a box)."""
+    import re
+    from colormask_mapper.ui.theme import LIGHT, Metrics, build_stylesheet
+    for m in (Metrics(), Metrics(0.6), Metrics(2.0), Metrics(1.0, 2.0)):
+        css = build_stylesheet(LIGHT, m)
+        for kind, height in (("name", m.name_h), ("coverage", m.coverage_h), ("tray", m.tray_h)):
+            found = re.search(rf'QFrame\[card="{kind}"\] {{ border-radius: (\d+)px', css)
+            assert found and int(found.group(1)) <= height / 2
+
+
+def test_tabs_end_at_the_viewport_edge(opened):
+    last = opened.tab_buttons["Alpha"]
+    assert right_edge(last, opened) == right_edge(opened.viewport, opened)
+    bottom = last.mapTo(opened, last.rect().bottomLeft()).y()
+    assert bottom + 1 == opened.viewport.mapTo(opened, opened.viewport.rect().topLeft()).y()
+
+
+def test_split_views_are_one_unit(opened, qtbot):
+    for b in opened.tab_buttons.values():
+        b.setChecked(True)
+    qtbot.wait(30)
+    a, b, c, d = (opened.viewport.panes[n].geometry() for n in opened.viewport.visible_names())
+    for left, right in ((a, b), (c, d)):
+        assert right.left() - left.right() - 1 == 2   # only the divider line
+    for top, bottom in ((a, c), (b, d)):
+        assert bottom.top() - top.bottom() - 1 == 2
+    assert a.united(d) == opened.viewport.rect()
+
+
+def test_wider_sidebar_widens_the_cards_and_is_remembered(opened, qtbot):
+    from colormask_mapper.ui.main_window import MainWindow
+    opened.resize(1900, 860)                          # (the sidebar may take a third of it)
+    qtbot.wait(30)
+    card, hexcard = opened.channels.rows[0]
+    before, hex_before = card.width(), hexcard.width()
+    opened.splitter.moveSplitter(opened.sidebar.width() + 120, 1)
+    qtbot.wait(30)
+    assert card.width() >= before + 100 and hexcard.width() == hex_before
+    again = MainWindow(opened.prefs, check_updates=False)      # "restart"
+    qtbot.addWidget(again)
+    again.resize(opened.size())
+    again.show()
+    assert again.sidebar.width() == opened.sidebar.width()
+
+
+def test_sidebar_has_limits(opened):
+    opened.splitter.moveSplitter(10, 1)
+    assert opened.sidebar.width() == opened.channels.needed_width()
+    opened.splitter.moveSplitter(5000, 1)
+    assert opened.sidebar.width() <= max(opened.channels.needed_width(), opened.width() // 3)
+
+
+def test_status_text_is_centered_in_its_bar(opened):
+    bar = opened.status
+    assert bar.has_pills()
+    for pill in bar.pills:
+        above = pill.mapTo(bar, pill.rect().topLeft()).y()
+        assert abs(above - (bar.height() - above - pill.height())) <= 1
+    bar.show_message("Saved")
+    text = bar.message
+    above, below = text.y(), bar.height() - text.y() - text.height()
+    assert abs(above - below) <= 1
+    assert bar.width() == opened.width()
+
+
+def test_tray_scrollbar_shows_only_when_useful(opened, qtbot):
+    from colormask_mapper.ui.widgets import ColorDot, SwatchTray
+    tray = SwatchTray()
+    qtbot.addWidget(tray)
+    tray.resize(200, tray.height())
+    tray.show()
+    tray.set_bar_wanted(True)
+    assert not tray.bar.isVisible()                   # nothing to scroll
+    for _ in range(20):
+        tray.add(ColorDot("#804020", 30))
+    qtbot.waitUntil(lambda: tray.bar.isVisible())
+    tray.set_bar_wanted(False)
+    assert not tray.bar.isVisible()

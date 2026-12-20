@@ -32,12 +32,16 @@ That is why our output only ever uses these 8 corner colors.
 
 from __future__ import annotations
 
+import colorsys
+from dataclasses import dataclass
+
 import numpy as np
 
 # A "type alias": a name for a type we use everywhere. ``RGB`` reads better
 # than ``tuple[int, int, int]``, and if it ever changes, it changes here only.
 # Note: plain Python ``int``s, not numpy integers (see core.representative_rgb).
 RGB = tuple[int, int, int]
+RGBA = tuple[int, int, int, int]     # plus alpha: 0 = invisible, 255 = solid
 
 # ---------------------------------------------------------------------------
 # The 8 slots
@@ -150,6 +154,36 @@ def srgb_to_lab(rgb: np.ndarray) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
+# Color Shift
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ColorShift:
+    """One adjustment applied to several output colors (the Color Shift tool).
+
+    Hue, saturation and brightness are changed in HSV, the model color
+    pickers use: hue is an angle on the color wheel, saturation how strong
+    the color is, value (here "brightness") how light. The tint is mixed in
+    last, so "make everything 20% more red" isn't undone by the sliders.
+    """
+    tint: RGB = (255, 0, 0)
+    strength: int = 0         # 0-100: how much of the tint is mixed in
+    hue: int = 0              # -180 to 180 degrees
+    saturation: int = 0       # -100 (grey) to 100 (twice as strong)
+    brightness: int = 0       # -100 (black) to 100 (twice as bright)
+
+    def apply(self, rgb: RGB) -> RGB:
+        h, s, v = colorsys.rgb_to_hsv(*(c / 255 for c in rgb))
+        h = (h + self.hue / 360) % 1.0
+        s = min(1.0, s * (1 + self.saturation / 100))
+        v = min(1.0, v * (1 + self.brightness / 100))
+        t = self.strength / 100
+        r, g, b = (round(255 * c * (1 - t) + tc * t)
+                   for c, tc in zip(colorsys.hsv_to_rgb(h, s, v), self.tint))
+        return (r, g, b)
+
+
+# ---------------------------------------------------------------------------
 # Hex helpers
 # ---------------------------------------------------------------------------
 
@@ -166,6 +200,27 @@ def hex_to_rgb(text: str) -> RGB:
         raise ValueError(f"Expected 6 hex digits, got {text!r}")
     # int(x, 16) parses a base-16 string.
     return (int(t[0:2], 16), int(t[2:4], 16), int(t[4:6], 16))
+
+
+def hex_to_rgba(text: str) -> tuple[int, int, int, int]:
+    """Like :func:`hex_to_rgb`, but also takes 8 digits. The last two are the
+    alpha, as in Unreal's color picker; without them it's 255 (solid)."""
+    t = text.strip().lstrip("#")
+    r, g, b = hex_to_rgb(t[:6])
+    if len(t) not in (6, 8):
+        raise ValueError(f"Expected 6 or 8 hex digits, got {text!r}")
+    return (r, g, b, int(t[6:], 16) if len(t) == 8 else 255)
+
+
+# How a color code can look: name -> example. Chosen in the preferences.
+CODE_STYLES = {"hex": "B64131", "#hex": "#B64131", "hexa": "B64131FF", "#hexa": "#B64131FF"}
+
+
+def color_code(rgb, alpha: int = 255, style: str = "hex") -> str:
+    """A color as text in one of the :data:`CODE_STYLES`. A color that isn't
+    solid always gets its two alpha digits, so they can't get lost unnoticed."""
+    text = ("#" if style.startswith("#") else "") + rgb_to_hex(rgb)
+    return text + f"{alpha:02X}" if style.endswith("a") or alpha < 255 else text
 
 
 def slot_lab_array() -> np.ndarray:

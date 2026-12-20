@@ -84,5 +84,5 @@ Write-Host ""
 Write-Host "Done! Next steps:" -ForegroundColor Green
 Write-Host "  conda activate $EnvName      (if conda isn't on PATH, use the 'Anaconda Prompt')"
 Write-Host "  pytest                       run the tests"
-Write-Host "  colormask-mapper-gui         launch the GUI"
+Write-Host "  colormask-mapper-gui         launch the editor (Qt)"
 Write-Host "  scripts\build_exe.ps1        build dist\ColorMaskMapper.exe"

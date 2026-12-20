@@ -5,7 +5,13 @@ asks for it simply by naming it as a parameter, e.g. ``def test_x(twelve_color_i
 All test images are generated in code, so the repo never contains real game art.
 """
 
-import numpy as np
+import os
+
+# Qt widget tests draw "offscreen": no windows pop up, and they also run on
+# machines without a screen (CI). Must be set before Qt starts.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import numpy as np  # noqa: E402  (imports after the line above, on purpose)
 import pytest
 from PIL import Image
 
@@ -35,3 +41,18 @@ def make_stripes(colors, stripe=6, height=10, alpha=None) -> Image.Image:
 @pytest.fixture
 def twelve_color_image():
     return make_stripes(TWELVE)
+
+
+@pytest.fixture(autouse=True)
+def dont_ask_to_save(monkeypatch):
+    """Windows with unsaved edits ask before they close. Nobody is there to
+    answer during a test, so answer "Don't save" for them."""
+    monkeypatch.setattr("colormask_mapper.ui.main_window.choose", lambda *_args: "Don't save")
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    """Replace pytest-qt's plain QApplication with ours, so every UI test runs
+    with the bundled fonts and style and measures text like the real app."""
+    from colormask_mapper.ui.app import make_app
+    return make_app()
