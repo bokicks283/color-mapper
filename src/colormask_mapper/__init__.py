@@ -7,8 +7,10 @@ This file makes ``src/colormask_mapper`` a Python *package* (a folder you can
 * ``updater.py`` compares it with the newest GitHub release.
 * ``scripts/release.ps1`` rewrites this line when you cut a release.
 
-Keep the format ``MAJOR.MINOR.PATCH`` (semantic versioning):
-bump PATCH for bug fixes, MINOR for new features, MAJOR for breaking changes.
+Versions follow Semantic Versioning (https://semver.org), ``MAJOR.MINOR.PATCH``:
+PATCH for bug fixes, MINOR for new features, MAJOR for breaking changes.
+While MAJOR is 0, breaking changes raise MINOR instead. What counts as
+breaking is listed in ``docs/PUBLISHING.md``.
 """
 
 __version__ = "0.3.0"

@@ -1,6 +1,6 @@
 # Changelog
 
-Version numbers are MAJOR.MINOR.PATCH: the last number goes up for fixes, the middle one for new features.
+Versions follow [Semantic Versioning](https://semver.org), MAJOR.MINOR.PATCH: the last number goes up for fixes, the middle one for new features. Until 1.0.0, the middle number also goes up for changes that break something, listed under **Breaking**.
 
 ## 0.3.0 (2026-12-19)
 

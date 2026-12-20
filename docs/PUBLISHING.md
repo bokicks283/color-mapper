@@ -12,15 +12,30 @@ How to release a new version. One script does most of it, and it asks before any
 
 ## 1. Choose the version number
 
-Versions are `MAJOR.MINOR.PATCH`, for example `0.3.0`.
+Versions follow [Semantic Versioning 2.0.0](https://semver.org): `MAJOR.MINOR.PATCH`, for example `0.3.0`. The number tells people whether an update can break something they rely on.
 
-| Change | Example |
-|---|---|
-| only fixes | 0.3.0 → 0.3.1 |
-| new features | 0.3.1 → 0.4.0 |
-| old project files or scripts stop working | 0.4.0 → 1.0.0 |
+| Change | Now, before 1.0.0 | From 1.0.0 on |
+|---|---|---|
+| only fixes | 0.3.0 → 0.3.1 | 1.2.0 → 1.2.1 |
+| new features, nothing breaks | 0.3.1 → 0.4.0 | 1.2.1 → 1.3.0 |
+| something breaks | 0.3.1 → 0.4.0 | 1.3.0 → 2.0.0 |
 
-The number has to be higher than the last release, or the app won't offer it. Don't change it in the code yourself; the script does that.
+The biggest change decides: a release with ten fixes and one new feature is a feature release. Raise one number by one, and set the numbers after it to 0.
+
+**What counts as breaking:** something that worked stops working, or works differently, in one of these:
+
+- **Command line:** options, their defaults, exit codes, and the names of the files it writes
+- **Saved projects:** a `.cmproj.json` from an older version no longer opens, or opens with different channels
+- **Exported files:** a field in `_colors.json` is removed, renamed or changes its meaning, or a mask color changes
+- **Updates:** the names of the release files, which the app needs to update itself
+
+The look of the editor, its shortcuts and the Python code inside aren't on this list. Neither is adding an option or a field. Better automatic sorting is a new feature, even though new masks then look different; say so in the changelog.
+
+List breaking changes under **Breaking** in the changelog. Before 1.0.0, the number alone doesn't show them.
+
+**When to go to 1.0.0:** when you're ready to promise that the things above stay stable. It's a decision, not simply the next number after 0.9.
+
+The script refuses a number that isn't the next patch, minor or major version after the last release. Don't change the number in the code yourself; the script does that.
 
 ## 2. Prepare
 
@@ -40,7 +55,7 @@ powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Version 0.3.0
 
 The script:
 
-1. checks that everything is committed, the tag is new and `gh` is installed
+1. checks that the version can follow the last release, everything is committed and `gh` is installed
 2. writes the version into `src/colormask_mapper/__init__.py`
 3. runs the tests
 4. builds the exe, checks that it reports the new version, and writes its checksum to `ColorMaskMapper.exe.sha256`
