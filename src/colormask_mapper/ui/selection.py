@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from PySide6.QtCore import QEvent, QRect, QTimer, Signal
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QWidget
 
 from . import widgets as W
 from .theme import Metrics
@@ -122,9 +122,12 @@ class SelectionBar(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.flow = W.FlowLayout(self)
-        self.info = W.PillGroup("")
+        self.info = QFrame()                     # light, to stand out from the buttons
+        self.info.setProperty("pill", "group")
+        self.info.setProperty("hot", True)
+        self.info_row = QHBoxLayout(self.info)
         self.text = W.label("")
-        self.info.row.addWidget(self.text)
+        self.info_row.addWidget(self.text)
         self.move_button = W.pill("Move to...", tooltip="Move the selected colors to a channel")
         self.new_button = W.pill("New channel",
                                  tooltip="Put the selected colors in a channel of their own")
@@ -153,7 +156,7 @@ class SelectionBar(QWidget):
 
     def apply_metrics(self, m: Metrics) -> None:
         self.flow.setSpacing(m.px(8))
-        self.info.set_margins(m)
+        self.info_row.setContentsMargins(m.px(14), 0, m.px(14), 0)
 
     def show_text(self, text: str, can_merge: bool) -> None:
         self.text.setText(text)

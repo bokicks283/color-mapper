@@ -443,7 +443,11 @@ class Toggle(QCheckBox):
 
 
 class PillGroup(QFrame):
-    """A light pill holding a label and a control, e.g. ``Channels: - 8 +``."""
+    """A pill holding a label and a control, e.g. ``Channels: - 8 +``.
+
+    Like a button, it lights up while the mouse is over it. During a drag of
+    its slider it stays lit, because Qt reports "left" only after the release.
+    """
 
     def __init__(self, text: str = "", parent: QWidget | None = None):
         super().__init__(parent)
@@ -453,6 +457,26 @@ class PillGroup(QFrame):
         self.row.setSpacing(6)
         if text:
             self.row.addWidget(label(text))
+
+    def set_hot(self, on: bool) -> None:
+        if bool(self.property("hot")) == on:
+            return
+        self.setProperty("hot", on)
+        for w in (self, *self.findChildren(QWidget)):
+            restyle(w)
+
+    def enterEvent(self, event: QEnterEvent) -> None:
+        self.set_hot(self.isEnabled())
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: QEvent) -> None:
+        self.set_hot(False)
+        super().leaveEvent(event)
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.EnabledChange:
+            self.set_hot(self.isEnabled() and self.underMouse())
 
     def set_margins(self, metrics: Metrics) -> None:
         self.row.setContentsMargins(metrics.px(14), 0, metrics.px(14), 0)
@@ -516,7 +540,7 @@ class StatusBar(QFrame):
 
 
 class Stepper(PillGroup):
-    """``Label: (-) value (+)`` inside a light pill. Emits ``valueChanged``.
+    """``Label: (-) value (+)`` inside a pill. Emits ``valueChanged``.
 
     ``step`` is how much one click changes; ``suffix`` is shown after the
     number (e.g. " %").
@@ -562,7 +586,7 @@ class Stepper(PillGroup):
 
 
 class LabeledSlider(PillGroup):
-    """``Label: ----o---- 1.0`` inside a light pill.
+    """``Label: ----o---- 1.0`` inside a pill.
 
     Qt sliders work in whole numbers, so the slider runs over
     ``0 .. (maximum / step)`` and we divide by ``1 / step``. Emits

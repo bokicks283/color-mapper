@@ -6,9 +6,10 @@ import re
 import numpy as np
 import pytest
 from PIL import Image
-from PySide6.QtCore import QPoint, QRectF, Qt
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
+from PySide6.QtGui import QEnterEvent, QMouseEvent
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from conftest import TWELVE, make_stripes
 from test_ui_round3 import NONE, SHIFT, open_image, wait_idle, win  # noqa: F401
@@ -283,3 +284,16 @@ def test_edit_menu_turns_on_the_view(win, qtbot):
     panel.hide()
     win.toolbar.alpha_mode.setCurrentText("Data")
     assert not win.act_alpha.isEnabled() and win.act_shift.isEnabled()
+
+
+def test_slider_pills_light_up_only_under_the_mouse(win, qtbot):
+    turn_on(win, qtbot, "Color Map")
+    pal = win.prefs.palette()
+    for pill in (win.view_tools.detail, win.view_tools.k_stepper):
+        def back() -> str:
+            return pill.grab().toImage().pixelColor(pill.width() // 2, 2).name()
+        assert back() == pal.button
+        QApplication.sendEvent(pill, QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5)))
+        assert back() == pal.active
+        QApplication.sendEvent(pill, QEvent(QEvent.Type.Leave))
+        assert back() == pal.button

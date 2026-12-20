@@ -71,7 +71,8 @@ class Palette:
     pill_hover: str
     pill_hover_text: str
     # the rest
-    mid: str             # slider tracks, the divider between views
+    mid: str             # lit slider tracks, the divider between views
+    track: str           # slider tracks otherwise
     scroll: str          # scrollbar handles
     viewport: str        # behind the image (dark in both themes, on purpose:
     checker_a: str       # textures are always judged against the same backdrop)
@@ -88,7 +89,7 @@ LIGHT = Palette(
     button="#23272b", button_text="#f1f3f5", button_hi="#3a4046",
     active="#ffffff", active_text="#23272b",
     pill_hover="#23272b", pill_hover_text="#f1f3f5",
-    mid="#b9c2ca", scroll="#b3bcc5",
+    mid="#b9c2ca", track="#59626b", scroll="#b3bcc5",
     viewport="#2a2d30", checker_a="#3a3e42", checker_b="#2f3337", hint="#9aa3ab",
     accent="#12a5bd", shadow="#30000000",
 )
@@ -100,7 +101,7 @@ DARK = Palette(
     button="#161616", button_text="#d9d9d9", button_hi="#242424",
     active="#d9d9d9", active_text="#161616",
     pill_hover="#d9d9d9", pill_hover_text="#161616",
-    mid="#4a4a4a", scroll="#5a5a5a",
+    mid="#4a4a4a", track="#4a4a4a", scroll="#5a5a5a",
     viewport="#1e1e1e", checker_a="#2c2c2c", checker_b="#242424", hint="#8a8a8a",
     accent="#3ad0e0", shadow="#80000000",
 )
@@ -325,22 +326,29 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     QFrame[card="selected"] QPushButton[pill="small"]:disabled {{ color: {p.sel_muted}; }}
     QPushButton[pill="small"]::menu-indicator {{ image: none; width: 0; }}
 
-    /* a light pill that groups a label with its control (stepper, slider) */
+    /* a pill that groups a label with its control (stepper, slider). "hot" is
+       set by widgets.PillGroup while the mouse is over it: Qt can't style the
+       label and slider inside by the pill's own :hover. */
     QFrame[pill="group"] {{
-        background: {p.active}; border-radius: {r_pill}px;
+        background: {p.button}; border-radius: {r_pill}px;
         min-height: {m.pill_h}px; max-height: {m.pill_h}px;
     }}
-    QFrame[pill="group"] QLabel {{ color: {p.active_text}; background: transparent; }}
+    QFrame[pill="group"][hot="true"] {{ background: {p.active}; }}
+    QFrame[pill="group"] QLabel {{ color: {p.button_text}; background: transparent; }}
+    QFrame[pill="group"][hot="true"] QLabel {{ color: {p.active_text}; }}
     QFrame[pill="group"] QLabel:disabled {{ color: {p.muted}; }}
     QFrame[pill="group"]:disabled {{ background: {p.button_hi}; }}
-    QFrame[pill="group"] QToolButton:disabled {{ background: transparent; }}
     QFrame[pill="group"] QToolButton {{
-        background: {p.active}; color: {p.active_text}; border: none;
+        background: transparent; color: {p.button_text}; border: none;
         border-radius: {m.px(10)}px; min-width: {m.px(20)}px; max-width: {m.px(20)}px;
         min-height: {m.px(20)}px; max-height: {m.px(20)}px; font-size: {m.pt(15)}px;
     }}
-    QFrame[pill="group"] QToolButton:hover {{ background: {p.button}; color: {p.button_text}; }}
-    QFrame[pill="group"] QToolButton:disabled {{ color: {p.muted}; }}
+    QFrame[pill="group"][hot="true"] QToolButton {{ color: {p.active_text}; }}
+    QFrame[pill="group"][hot="true"] QToolButton:hover {{ background: {p.button}; color: {p.button_text}; }}
+    QFrame[pill="group"] QToolButton:disabled,
+    QFrame[pill="group"][hot="true"] QToolButton:disabled {{
+        background: transparent; color: {p.muted};
+    }}
 
     /* status bar: something to read, not to click, so it never lights up */
     QLabel[pill="info"] {{
@@ -351,13 +359,15 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     /* ---- slider: track with a round handle ---- */
     QSlider {{ min-height: {m.slider_handle + 4}px; background: transparent; }}
     QSlider::groove:horizontal {{
-        background: {p.mid}; height: {m.slider_groove}px; border-radius: {m.slider_groove // 2}px;
+        background: {p.track}; height: {m.slider_groove}px; border-radius: {m.slider_groove // 2}px;
     }}
     QSlider::handle:horizontal {{
-        background: {p.button}; width: {m.slider_handle}px; height: {m.slider_handle}px;
+        background: {p.button_text}; width: {m.slider_handle}px; height: {m.slider_handle}px;
         margin: -{(m.slider_handle - m.slider_groove) // 2}px 0; border-radius: {m.slider_handle // 2}px;
     }}
-    QSlider::handle:horizontal:hover {{ background: {p.button_hi}; }}
+    QFrame[hot="true"] QSlider::groove:horizontal {{ background: {p.mid}; }}
+    QFrame[hot="true"] QSlider::handle:horizontal {{ background: {p.button}; }}
+    QFrame[hot="true"] QSlider::handle:horizontal:hover {{ background: {p.button_hi}; }}
     QSlider::handle:horizontal:disabled {{ background: {p.muted}; }}
 
     /* ---- viewport tabs: rounded on top only ---- */
@@ -440,9 +450,9 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
         selection-background-color: {p.accent};
     }}
     QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: none; }}
-    /* inside a light pill the box is see-through */
+    /* inside a group pill the box is see-through */
     QFrame[pill="group"] QSpinBox {{
-        background: transparent; color: {p.active_text}; padding: 0; min-width: {m.px(34)}px;
+        background: transparent; color: {p.button_text}; padding: 0; min-width: {m.px(34)}px;
         min-height: {m.px(20)}px; max-height: {m.px(20)}px;
     }}
     QProgressBar {{
