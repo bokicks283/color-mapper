@@ -67,7 +67,7 @@ A new channel needs a free mask color. Merge two channels first, then split or c
 
 ## BMP can't store transparency
 
-Use PNG, TGA or TIFF. If you don't need the transparency, turn on **Ignore Alpha**.
+Use PNG, TGA or TIFF. If you don't need the transparency, set the alpha mode in the toolbar to **Ignore**.
 
 ## Very big images
 

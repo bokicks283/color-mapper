@@ -40,11 +40,11 @@ Where things are in the code, how they work together, and where to add something
 | `app.py` | starts Qt, loads the fonts, opens the window |
 | `main_window.py` | the main window. **Every edit goes through here** |
 | `channel_panel.py` | the list of channels on the left |
-| `viewport.py` | the three views, zooming, panning and the box tool |
-| `toolbar.py` | the icon buttons next to the tabs |
+| `viewport.py` | the views, zooming, panning and the box tool |
+| `toolbar.py` | the tools above the views, and how they share the space with the tabs |
 | `selection.py` | what's selected, the click rules, and the bar at the bottom of the views |
 | `render.py` | draws the view images and the dimming, in the background |
-| `color_list.py` | the "See all" window |
+| `color_list.py` | the window with all colors |
 | `color_tools.py` | color picker, Color Shift and the Alpha panel |
 | `dialogs.py` | the frame of all our windows, messages, and Export |
 | `preferences.py` | the saved preferences and their window |
@@ -65,9 +65,11 @@ Where things are in the code, how they work together, and where to add something
 | `labels` | for every color, the number of its group |
 | `group_slot` | for every group, its mask color |
 | `output_colors` | for every group, the color the user picked, or `None` |
+| `output_alpha` | for every group, how solid its color is (255 = fully) |
+| `order` | the groups in the order the editor shows them. Nothing that's exported depends on it |
 | `settings` | alpha edits, detail, export type and so on |
 
-An edit only changes the last four. That makes edits fast, and an undo step (`Snapshot`) small.
+An edit only changes the last six. That makes edits fast, and an undo step (`Snapshot`) small.
 
 ## What happens when you edit
 
@@ -106,7 +108,7 @@ Slow work would freeze the window, so it runs on other threads. The main window 
 2. In `main_window.py`, call it through `_change(...)`, from a button, menu or signal.
 
 **A new setting that's saved with the project**
-1. Add a field *with a default* to `Settings` in `core.py`, and check its range in `validate()`.
+1. Add a field *with a default* to `Settings` in `core.py`, and check its range in `validate()`. If you replace an old field, convert it in `Settings.from_dict`.
 2. Saving is automatic, and older files get the default. If it needs a command line option, add it in `cli.py`.
 3. Describe it in [FILE_FORMATS.md](FILE_FORMATS.md).
 
@@ -120,7 +122,13 @@ Slow work would freeze the window, so it runs on other threads. The main window 
 
 **A new color or size:** add it to `theme.py`, for both themes. Don't write colors into other files.
 
-**A new toolbar button:** add its icon and button in `toolbar.py`, and connect it in `MainWindow._build_toolbar`.
+**A new tool:** create it in `ToolBar` in `toolbar.py`, with a tooltip, and put it in one of the groups. Connect it in `MainWindow._build_toolbar`, and decide in `_sync_actions` when it's available and what its tooltip says when it isn't.
+
+**A new use for the alpha:** add a mode to `ALPHA_MODES` in `core.py`. `Settings.mask_alpha` and `view_alpha` decide what it does to the mask and the views. Describe it in `ALPHA_TIPS` in `toolbar.py`.
+
+**A menu that lists channels:** use `add_channel` from `channel_panel.py`, in the order of `project.order`, so the entries have their colored badges.
+
+**A color code on screen:** use `theme.code()`, which follows the user's preference.
 
 ## Tests
 
@@ -129,10 +137,13 @@ Slow work would freeze the window, so it runs on other threads. The main window 
 | `test_palette.py` | color math |
 | `test_core.py`, `test_detail.py` | sorting, the basic edits, export |
 | `test_editing.py` | moving and finding colors, shades, channel colors, alpha, export choices |
+| `test_alpha_and_order.py` | alpha modes, opacity, the order of channels, names of exported files |
 | `test_image_io.py` | image types and big images |
 | `test_cli_updater.py` | the command line and updating, without the internet |
 | `test_ui_shell.py`, `test_ui_editor.py` | the window, views and channel panel |
-| `test_ui_selection.py` | clicking, Shift, the tools, "See all" |
+| `test_ui_selection.py` | clicking, Shift, the tools, the color window |
+| `test_ui_round3.py` | round handles, centered letters, hover scrollbars, size shortcuts, highlighting |
+| `test_ui_round3b.py` | toolbars, tooltips, all colors, dragging channels, transparency, color codes, export names |
 | `test_ui_tools.py` | picker, Color Shift, alpha, export, project files |
 
 Tests use images generated in code. **Never add real game textures to the repository.**

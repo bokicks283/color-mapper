@@ -3,7 +3,7 @@
 You need two things from ColorMask Mapper:
 
 - **the mask:** `name_mask.png` (or `.tga` / `.tif`)
-- **the hex codes:** click **Copy all hex codes** in the Export window, or tick **Color list (.txt)**
+- **the color codes:** click **Copy all color codes** in the Export window, or tick **Color list**
 
 ## 1. Import the mask
 
@@ -58,7 +58,14 @@ The asset should now look like the Reconstruction view. To recolor a region, cha
 
 ## Transparency
 
-The mask's alpha channel holds the texture's alpha, including your alpha edits. Connect it to **Opacity** or **Opacity Mask** if the asset needs it. With **Ignore Alpha** on, the mask is fully opaque.
+**The texture's own transparency** is in the mask's alpha channel, including your alpha edits. Connect it to **Opacity** or **Opacity Mask** if the asset needs it. In the alpha mode **Ignore**, the mask is fully opaque.
+
+**The opacity of a channel** is in its color code, as the last two of 8 digits. There are two ways to use it. Pick one, because together they apply the opacity twice:
+
+- **In the material (adjustable later):** paste the 8-digit code, so the parameter's **A** gets the opacity. Then repeat the seven Lerps from step 2 with the **A** outputs of the parameters, multiply the result by the mask's alpha, and connect it to **Opacity**.
+- **In the mask (simpler, but fixed):** turn on **Write channel opacity into the mask** when you export, and connect only the mask's alpha.
+
+**Alpha that isn't transparency:** in the alpha mode **Data**, the mask's alpha is an exact copy of the texture's. Connect it to whatever it was made for, such as Roughness. Choose a compression setting that keeps the alpha.
 
 ## Why the mask has hard edges
 

@@ -6,14 +6,18 @@ Version numbers are MAJOR.MINOR.PATCH: the last number goes up for fixes, the mi
 
 ### New
 - **New editor**, rebuilt with Qt: dark and light theme, rounded windows and menus, its own title bar, and adjustable text and UI size.
-- **Split views:** show the original, the color map and the reconstruction side by side. They zoom and pan together.
+- **Split views:** show the original, the color map, the reconstruction and the alpha side by side. They zoom and pan together.
 - **Select and highlight:** click a swatch or a pixel to highlight exactly that color. Select similar colors, or everything in a box. Shift+click adds to the selection.
-- **Channels with many colors** show grouped shades, and a "See all" window to sort, search and select them.
+- **Channels with many colors** show grouped shades, and a window lists all colors of a channel or of the whole image, to sort, search and select them.
+- **Reorder channels** by dragging them. This only changes the list, not the mask.
 - **Channel colors:** pick a channel's output color, or use Color Shift to change tint, hue, saturation and brightness of one or more channels.
+- **Opacity** for each channel's color. It goes into the color code, and into the mask if you want.
+- **Color codes** with or without `#` and alpha digits, as you prefer.
 - **Alpha editing:** strength, contrast, invert and cutoff.
+- **Alpha modes:** say whether a texture's alpha is transparency, other data that must stay unchanged (`--alpha-data`), or should be ignored.
 - **Redo**, and undo now covers every kind of edit.
 - **Save project** is separate from Export, and the app asks before unsaved changes are lost.
-- **Export** lets you choose which files to write, and can copy all hex codes.
+- **Export** lets you choose which files to write and what to call them, and can copy all color codes. It never overwrites the imported texture.
 - **TGA, BMP and TIFF** export (`--format`, `--tga-rle`).
 - **Self-update:** the app can download, verify and install a new version itself.
 

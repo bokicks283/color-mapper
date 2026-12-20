@@ -20,6 +20,7 @@ If you installed the Python package instead (see the [build guide](BUILD.md)), t
 | `ColorMaskMapper.exe textures --mapping crate.cmproj.json` | the same channels for every image |
 | `ColorMaskMapper.exe sign.png --alpha-threshold 128` | alpha below 128 counts as transparent |
 | `ColorMaskMapper.exe sign.png --ignore-alpha` | a fully opaque mask |
+| `ColorMaskMapper.exe rock.png --alpha-data` | the alpha isn't transparency: copy it to the mask unchanged |
 | `ColorMaskMapper.exe planks.png --detail-balance 0.5` | keeps more detail |
 | `ColorMaskMapper.exe crate.png --format tga --reconstruction` | TGA, plus a picture of the final look |
 
@@ -33,7 +34,8 @@ If you installed the Python package instead (see the [build guide](BUILD.md)), t
 | `-k`, `--channels K` | how many channels to create, 1 to 8 | 8 |
 | `--mapping FILE` | use the channels of a saved project instead of sorting | |
 | `--alpha-threshold N` | pixels with alpha below N (0 to 255) count as transparent | 8 |
-| `--ignore-alpha` | treat every pixel as solid. Can't be combined with `--alpha-threshold` | off |
+| `--ignore-alpha` | treat every pixel as solid, and write a fully opaque mask | off |
+| `--alpha-data` | the alpha stores something else (roughness, height...): every pixel counts, and the mask gets the alpha unchanged | off |
 | `--detail-balance L` | 0 or more. Lower keeps detail, higher keeps colors accurate | 1.0 |
 | `--seed N` | random seed. The same seed gives the same result | 0 |
 | `--format TYPE` | `png`, `tga`, `bmp` or `tiff` | png |
@@ -42,6 +44,8 @@ If you installed the Python package instead (see the [build guide](BUILD.md)), t
 | `--no-project` | don't write the `.cmproj.json` file | off |
 | `--check-update` | check for a newer version and exit | |
 | `--version`, `--help` | print and exit | |
+
+Use only one of the three alpha options at a time.
 
 `--groups` is an older name for `--channels` and still works.
 
@@ -58,7 +62,7 @@ In a folder, files named `..._mask` or `..._reconstruction` are skipped, so you 
 1. Set up one texture in the editor and save the project (**Ctrl+S**).
 2. Run the others with `--mapping that_project.cmproj.json`.
 
-Every image then uses the same channels, including any channel colors you changed. Colors the project doesn't know go to the channel with the closest color. The alpha settings come from the command line, not from the project.
+Every image then uses the same channels, including any channel colors and opacity you changed. Colors the project doesn't know go to the channel with the closest color. The alpha settings come from the command line, not from the project.
 
 ## Exit codes
 

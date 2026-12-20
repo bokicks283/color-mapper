@@ -100,7 +100,7 @@ Measured on synthetic textures (`load` = open + unique colors; `group` = auto-gr
 | 14000×13000 (182 MP) | 88 | refused by Pillow | 12 s / 4.5 GB |
 
 ### Alpha (`_update_counts`)
-`counts[i]` = how many **counted** pixels use color `i`. A pixel counts if `alpha >= alpha_threshold`, or always when `ignore_alpha` is on. Colors used only by transparent pixels get weight 0: they don't steer the grouping, but they're still assigned to their nearest group, so mip-maps near transparent edges stay sensible. With `ignore_alpha`, the output's alpha is forced to 255.
+`counts[i]` = how many **counted** pixels use color `i`. A pixel counts if `alpha >= alpha_threshold`, or always when the alpha mode isn't "transparency". Colors used only by transparent pixels get weight 0: they don't steer the grouping, but they're still assigned to their nearest group, so mip-maps near transparent edges stay sensible. In the mode "ignore" the mask's alpha is 255 everywhere, in "data" it's an exact copy.
 
 ---
 
@@ -213,6 +213,12 @@ Alpha has only 256 possible values. So invert, contrast and strength are worked 
 
 The cutoff compares the *edited* alpha, so changing it also changes which pixels count (section 3).
 
+There are two such tables, because the alpha has two jobs: `mask_alpha` gives what's written to the mask, `view_alpha` how solid a pixel looks. They're the same for transparency. For data, the first changes nothing and the second is always 255.
+
+A channel's opacity works the same way, with one row per channel: `fade_table[group, alpha]` is the alpha multiplied by the group's opacity.
+
+**Alpha per color (`color_alpha`).** The swatches show each color's average alpha. `np.bincount` with the alpha as *weights* adds it up per color in one pass, and dividing by the pixel counts gives the average. Pixels below the cutoff are left out, because many textures fill their empty areas with some color at alpha 0, which would drag that color's average down.
+
 ### 6f. Undo and redo (`snapshot`, `restore`)
 A `Snapshot` holds copies of everything an edit can change: `labels`, `group_slot`, `output_colors` and `settings`. There's one entry per *color*, not per pixel, so a snapshot is small even for an 8k texture.
 
@@ -225,10 +231,10 @@ The window keeps two stacks. Undo pushes the current state on the redo stack and
 - `colors_report()` builds one entry per slot: parameter name, sRGB hex, linear floats, coverage, every original color in the group, and whether the color was changed (`edited`, `original_hex`). It also includes a `"fidelity"` block (section 4d), which `colors_text()` prints as a `Fidelity:` line at the top of the .txt.
 - **File types** (`save_image`, `IMAGE_FORMATS`): the mask and reconstruction are written as PNG, TGA, BMP or TIFF, chosen by `Settings.image_format` (CLI `--format`). All are lossless. Lossy JPG/WEBP are left out on purpose: they blur the hard slot edges into in-between colors, which the trilinear material reads as other slots.
   - TGA and BMP are written as 24-bit RGB when every pixel is opaque (the most compatible form), TGA as 32-bit RGBA otherwise. TGA is uncompressed unless `tga_rle=True`. TIFF uses lossless LZW.
-  - Pillow writes BMP without alpha, so `export()` refuses BMP for a mask with transparent pixels *before* writing any file, rather than silently making them opaque.
+  - Pillow writes BMP without alpha, so `export()` refuses BMP for an image that isn't solid *before* writing any file, rather than silently making them opaque.
   - The reports name the mask file (`"mask_file"` in the JSON, a `Mask:` line in the .txt).
 - **Choosing files:** `export()` has one `save_...` switch per file. The editor's Export window turns on what's ticked (`EXPORT_FILES` in `dialogs.py`); the CLI keeps the defaults, so old scripts get the same files as before.
-- `project_dict()` saves the *mapping* as `slot → list of hex colors`, plus picked channel colors (`output_hex`) and the settings. [File formats](FILE_FORMATS.md) lists every field.
+- `project_dict()` saves the *mapping* as `slot → list of hex colors`, plus picked channel colors (`output_hex`), opacity, the display order and the settings. [File formats](FILE_FORMATS.md) lists every field.
   - Older projects lack newer settings: 0.1.x has no `detail_balance`, 0.2.x no `image_format` or alpha edits. `apply_project()` only passes the settings it knows to `Settings(...)`, so missing ones get their defaults. The saved groups are applied exactly as stored, so old projects give the same mask.
   - `apply_project()` re-applies it, matching exact colors with a binary search (`np.searchsorted` on the packed integers).
   - Colors that aren't in the saved mapping go to the group of the nearest saved color in Lab.
@@ -238,10 +244,10 @@ The window keeps two stacks. Undo pushes the current state on the redo stack and
 
 ## 8. The front-ends
 
-- **`cli.py`**: `argparse` turns the option definitions into parsing, validation and `--help`. `--alpha-threshold` and `--ignore-alpha` are a *mutually exclusive group*. `--detail-balance` sets `Settings.detail_balance`, `--format` sets `Settings.image_format` (`type=str.lower` makes `TGA` work too). After each image the CLI prints the fidelity line. `main(argv)` returns an exit code, and tests call it directly.
+- **`cli.py`**: `argparse` turns the option definitions into parsing, validation and `--help`. `--alpha-threshold`, `--alpha-data` and `--ignore-alpha` are a *mutually exclusive group*. `--detail-balance` sets `Settings.detail_balance`, `--format` sets `Settings.image_format` (`type=str.lower` makes `TGA` work too). After each image the CLI prints the fidelity line. `main(argv)` returns an exit code, and tests call it directly.
 - **`ui/`**: the editor, built with **Qt** (PySide6). The window holds no copy of the data: every edit runs through `MainWindow._change()`, which takes the undo snapshot, calls a project method and then redraws from the project with `refresh()`.
   - **`theme.py`**: the colors (`Palette`, light and dark) and sizes (`Metrics`, scaled by the UI-size and text-size preferences) become one **Qt stylesheet** (QSS, CSS-like). Widgets carry *dynamic properties* such as `pill="dark"` or `card="selected"`, and the stylesheet styles them by property. Changing a property needs `widgets.restyle()` so Qt re-reads the rules.
-  - **`widgets.py`**: the reusable pieces: pills, `Stepper`, `LabeledSlider`, round `ColorDot`s, the enlarged `SwatchPreview`, the sideways-scrolling `SwatchTray`, and `FlowLayout`, which wraps the option pills onto a new line when a view is narrow.
+  - **`widgets.py`**: the reusable pieces: pills, `Stepper`, `LabeledSlider`, round `ColorDot`s, the enlarged `SwatchPreview`, the sideways-scrolling `SwatchTray`, and `FlowLayout`, which wraps the toolbar onto more lines when the window is narrow.
   - **`viewport.py`**: each view is a `QGraphicsView` on a scene holding the image as a pixmap item (nearest-neighbor, so texels stay crisp when zoomed). Zooming is just the view's scale. `ViewSync` copies zoom and centre from whichever view moved to the others, so split views always show the same area. The views sit side by side in one `ViewportArea`; the divider lines are just its background showing through a 2-pixel gap. `CornerOverlay` (widgets.py) lies on top and paints the rounded corners, because Qt clips widgets to rectangles and its masks leave jagged edges.
   - **`channel_panel.py`**: one row per channel. The panel never edits the project itself; it emits *request signals* (`mergeRequested`, `moveColorRequested`...) and the main window performs them, so undo and refreshing live in one place. The panel sits in a `QSplitter`, so it can be dragged wider; the width is kept in the preferences. A card's height is added up from its parts (`Metrics.card_h`), so nothing is cut off at any UI or text size.
   - **`titlebar.py`**: the window draws its own title bar. The window keeps its normal Windows frame style and answers two Windows messages: `WM_NCCALCSIZE` ("my content covers the whole window", so there's no system title bar) and `WM_NCHITTEST` ("this spot is a resize edge / the title bar / the maximize button"). Windows then does the dragging, resizing and snapping itself. In the tests and on other systems the normal frame is used.

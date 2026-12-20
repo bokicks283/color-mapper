@@ -186,6 +186,7 @@ class ToolBar(QWidget):
                 group.addWidget(w)
             self.groups.append(group)
             self.flow.addWidget(host)
+        self._small, self._widest = False, 0
         self.tolerance.hide()
         self.similar_button.toggled.connect(lambda on: self._toggled(self.similar_button, on))
         self.box_button.toggled.connect(lambda on: self._toggled(self.box_button, on))
@@ -207,6 +208,23 @@ class ToolBar(QWidget):
         self.updateGeometry()
         self.toolChanged.emit(self.tool())
 
+    def shrink_sliders(self, width: int) -> None:
+        """Use short sliders if a group wouldn't fit in ``width`` otherwise."""
+        small = width < self._widest
+        if small != self._small:
+            self._small = small
+            self._size_sliders()
+
+    def _size_sliders(self) -> None:
+        for s in (self.tolerance, self.detail, self.cutoff):
+            s.slider.setMinimumWidth(55 if self._small else 110)
+        for group in self.groups:                # (Qt would notice the new sizes only later)
+            group.invalidate()
+            host = group.parentWidget()
+            if host is not None:
+                host.updateGeometry()
+        self.flow.activate()
+
     def apply_theme(self) -> None:
         m = theme.current()[1]
         self.flow.setSpacing(m.px(20))           # between groups
@@ -219,11 +237,9 @@ class ToolBar(QWidget):
         self.alpha_mode.refresh()
         for b in self.icons:
             b.setFixedSize(m.pill_h, m.pill_h)   # as high as the pills beside them
-        for group in self.groups:                # (Qt would notice the new sizes only later)
-            host = group.parentWidget()
-            if host is not None:
-                host.updateGeometry()
-        self.flow.activate()
+        self._small = False
+        self._size_sliders()
+        self._widest = max(group.sizeHint().width() for group in self.groups)
 
 
 class HeadRow(QWidget):
@@ -266,6 +282,7 @@ class HeadRow(QWidget):
         narrow = self._tab_widths[0] > self.width()
         if narrow != self._narrow:
             self._set_narrow(narrow)
+        self.toolbar.shrink_sliders(self.width())
         gap = theme.current()[1].px(8)
         tool, tab = self.toolbar.sizeHint(), self.tabs.sizeHint()
         beside = tool.width() + 2 * gap + tab.width() <= self.width()

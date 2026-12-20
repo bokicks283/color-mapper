@@ -10,18 +10,26 @@ For a texture called `crate.png`:
 | `crate_colors.json` | the colors with all details, for scripts |
 | `crate.cmproj.json` | the project: your edits, to load again |
 
-Hex codes are `RRGGBB`, with a `#` in front only in the `.txt` file.
+These are the default names. The editor lets you choose others; the command line always uses these.
+
+Hex codes are `RRGGBB`, with a `#` in front only in the `.txt` file. The color code setting in the preferences doesn't change the files.
 
 ## Images
 
-Both images have the size of the original, and its alpha with your alpha edits. The mask contains only the 8 exact mask colors.
+Both images have the size of the original. The mask contains only the 8 exact mask colors. Their alpha depends on the [alpha mode](USER_GUIDE.md#alpha):
 
-| Type | Transparency | Notes |
+| Mode | Mask | Reconstruction |
+|---|---|---|
+| Transparency | the texture's alpha with your alpha edits. Also multiplied by the channels' opacity if you turn that on in Export | the same, always with the channels' opacity |
+| Data | the texture's alpha, unchanged | solid, apart from the channels' opacity |
+| Ignore | solid | solid, apart from the channels' opacity |
+
+| Type | Alpha | Notes |
 |---|---|---|
 | PNG | yes | |
 | TIFF | yes | LZW compression (lossless) |
 | TGA | yes | 24-bit if the image is fully opaque, otherwise 32-bit. Uncompressed unless `--tga-rle` is used |
-| BMP | no | exporting a mask with transparent pixels as BMP gives an error |
+| BMP | no | exporting an image that isn't fully solid as BMP gives an error |
 
 ## `_colors.txt`
 
@@ -36,7 +44,7 @@ RedColor      #B64131   coverage  26.12%   linear (0.4678, 0.0529, 0.0307)
 BlueColor     (unused)
 ```
 
-It lists at most 16 original colors per channel. A color you changed has `(edited, original #...)` on its line.
+It lists at most 16 original colors per channel. A color you changed has `(edited, original #...)` on its line. A channel that isn't solid has 8 digits, `#RRGGBBAA`, and its alpha after the linear values.
 
 ## `_colors.json`
 
@@ -68,6 +76,7 @@ It lists at most 16 original colors per channel. A color you changed has `(edite
 | `mask_color` | its color in the mask, for example `FF0000` |
 | `used` | `false` if no channel has this mask color. The fields below are then missing |
 | `hex`, `srgb` | the channel's color, as hex and as `[r, g, b]` from 0 to 255 |
+| `alpha` | the channel's opacity, 0 to 255 (255 = solid) |
 | `linear` | the same color as linear floats, for Unreal's `LinearColor` |
 | `original_hex` | the average of the original colors |
 | `edited` | `true` if the channel's color was changed |
@@ -87,6 +96,8 @@ It lists at most 16 original colors per channel. A color you changed has `(edite
    "slot": "R",
    "output_hex": null,
    "original_hex": "B64131",
+   "output_alpha": 255,
+   "position": 0,
    "colors": ["BE4834", "B03A2E", "9B3B2A", "902F25"]
   }
  ]
@@ -98,10 +109,12 @@ It lists at most 16 original colors per channel. A color you changed has `(edite
 - `groups` has one entry per channel, 1 to 8. "Group" is the older word for channel.
 - `colors` lists the channel's original colors. This is what decides which color belongs where.
 - `output_hex` is the color you picked for the channel, or `null` if you didn't change it.
+- `output_alpha` is the channel's opacity, 0 to 255.
+- `position` is where the editor shows the channel in its list, starting at 0.
 - `original_hex` is only there for people and scripts to read. Loading ignores it.
 - `source` is the texture's path as it was opened, so **it can contain folder names from your PC**. Loading ignores it.
 
-Projects from older versions still load. Settings they don't have get their default.
+Projects from older versions still load. Settings they don't have get their default: solid channels, in the order they were saved.
 
 ## Settings
 
@@ -111,7 +124,8 @@ Projects from older versions still load. Settings they don't have get their defa
 | `detail_balance` | 0 or more | detail (low) or color accuracy (high) |
 | `seed` | whole number | makes Auto Assign repeatable |
 | `alpha_threshold` | 0 to 255 | the alpha cutoff |
-| `ignore_alpha` | true / false | treat every pixel as solid |
+| `alpha_mode` | `transparency`, `data`, `ignore` | what the alpha means |
+| `ignore_alpha` | true / false | `true` if `alpha_mode` is `ignore`. Written for older scripts, and read only if `alpha_mode` is missing |
 | `alpha_strength` | 0 to 200 | percent, 100 = unchanged |
 | `alpha_contrast` | -100 to 100 | 0 = unchanged |
 | `alpha_invert` | true / false | swap transparent and solid |

@@ -2,15 +2,17 @@
 
 ![The editor](images/editor_dark.png)
 
-On the left are the **channels**: up to 8, one for each mask color. On the right are the **views** of your texture. The bar at the bottom shows what's open, how faithful the result is, and details about what you click.
+On the left are the **channels**: up to 8, one for each mask color. On the right are the **views** of your texture, with the **toolbar** above them. The bar at the bottom shows what's open, how faithful the result is, and details about what you click.
 
 **Contents**
 - [The basic steps](#the-basic-steps)
+- [The toolbar](#the-toolbar)
 - [Views](#views)
 - [Auto Assign](#auto-assign)
 - [Channels](#channels)
 - [Selecting](#selecting)
 - [Channels with many colors](#channels-with-many-colors)
+- [All colors](#all-colors)
 - [Changing colors](#changing-colors)
 - [Alpha](#alpha)
 - [Exporting](#exporting)
@@ -20,28 +22,42 @@ On the left are the **channels**: up to 8, one for each mask color. On the right
 
 ## The basic steps
 
-1. **Import** a texture with the first toolbar button or **Ctrl+O**. Its colors are sorted into channels right away.
+1. **Import** a texture with the first button next to the menus or **Ctrl+O**. Its colors are sorted into channels right away.
 2. **Compare** the views, and adjust the channels where you want something else.
 3. **Export** with **Ctrl+E**, then follow the [Unreal guide](UNREAL_GUIDE.md).
 4. **Save the project** with **Ctrl+S** if you may want to change it later.
 
+## The toolbar
+
+**Import, Export, Undo** and **Redo** are next to the menus at the top. The tools for the image are above the views:
+
+| Group | Tools |
+|---|---|
+| Select | [Select similar, Box select](#selecting), [All colors](#all-colors), fit the image to the view |
+| Channels | [number of channels, Detail, Auto Assign](#auto-assign) |
+| Alpha | [what the alpha means, Cutoff, Alpha edits](#alpha) |
+| Color | [Color Shift, Reset colors](#changing-colors) |
+
+Hover any tool to see what it does and its shortcut. If a tool is grey, that also tells you why.
+
 ## Views
 
-The tabs at the top right turn each view on or off. With several on, they share the space, and zoom and pan together.
+The tabs on top of the views turn each view on or off. With several on, they share the space, and zoom and pan together.
 
 | View | Shows |
 |---|---|
 | **Original** | your texture, with any alpha edits |
 | **Color Map** | the mask you'll import, with only the 8 mask colors |
 | **Reconstruction** | the final look: the mask with each channel's color |
+| **Alpha** | the alpha that goes into the mask, in shades of grey |
 
 - **Zoom:** mouse wheel
 - **Pan:** drag with the middle button, or Shift+drag with the left one
-- **Fit the image to the view:** the last toolbar button, or **F**
+- **Fit the image to the view:** the last button of the Select group, or **F**
 
 ## Auto Assign
 
-Importing a texture runs Auto Assign once. It sorts all colors into channels and, where it can, keeps colors that sit next to each other (grain, borders, scratches) apart. The controls on the **Color Map** view sort them again:
+Importing a texture runs Auto Assign once. It sorts all colors into channels and, where it can, keeps colors that sit next to each other (grain, borders, scratches) apart. These tools sort them again:
 
 - **Channels:** how many to create, 1 to 8.
 - **Detail:** lower keeps more detail, higher keeps each channel's color closer to the original colors. 1.0 balances both.
@@ -69,13 +85,16 @@ Each row is one channel. The card shows its mask color, how much of the image it
 | see an original color bigger | hover its swatch |
 | highlight a color's pixels | click its swatch |
 | move a color to another channel | right-click its swatch |
-| copy the hex code | Shift+click the hex card |
+| copy the color code | Shift+click the hex card |
+| reorder the channels | drag a card or hex card up or down. A line shows where it lands, **Esc** cancels |
+
+The order is only for you: it doesn't change the mask, the colors or the exported files. It's saved with the project. Auto Assign goes back to largest first.
 
 To give the channels more room, drag the gap between them and the views.
 
 ## Selecting
 
-Whatever you select stays bright, and everything else is dimmed in all views.
+Whatever you select stays as it is, and everything else fades in all views: to black, or to grey if you selected something dark.
 
 ![One channel and one color selected](images/selection.png)
 
@@ -108,21 +127,27 @@ A bar at the bottom of the views acts on the selection:
 
 Noisy or scanned textures can have thousands of colors per channel. The card then shows up to 24 **shades**, each standing for a bundle of similar colors. Hover a shade to see how many. Clicking or right-clicking it works on the whole bundle. Shades are only a way to display the colors and don't change the mask.
 
-**See all** opens the full list:
+**See all** opens the full list.
 
-![The See all window](images/see_all.png)
+## All colors
 
-Sort by use, lightness or hue, or type part of a hex code to find a color. Clicking works as everywhere else, and what you select is highlighted in the views. The window can stay open while you work.
+**All colors** in the toolbar lists every color of the image. **See all** on a card opens the same window with only that channel's colors. The first dropdown switches between the two.
+
+![The window with all colors](images/see_all.png)
+
+Hover a color for its code, its share of the image and its channel. Sort by use, lightness or hue, or type part of a color code to find a color. Clicking works as everywhere else, and what you select is highlighted in the views. The window can stay open while you work.
 
 ## Changing colors
 
-Every channel starts with the average of its original colors. If you change that color, the new one is used in the Reconstruction view, the copied hex codes and the exported files. An asterisk after the hex code marks a changed color.
+Every channel starts with the average of its original colors. If you change that color, the new one is used in the Reconstruction view, the copied color codes and the exported files. An asterisk after the code marks a changed channel.
 
-**One channel:** click its hex card. Pick a color or type a hex code, and watch the Reconstruction view. Cancel puts the old color back.
+**One channel:** click its hex card. Pick a color or type its code, and watch the Reconstruction view. Cancel puts the old color back.
 
 ![The color picker](images/color_picker.png)
 
-**One or more channels:** click **Color Shift** on the Reconstruction view.
+**Opacity** makes a channel's color see-through. It becomes the last two digits of the color code, the way Unreal writes it (`B6413166` = 40%), and shows in the Reconstruction view on top of the texture's own alpha. How to use it in a material is in the [Unreal guide](UNREAL_GUIDE.md#transparency).
+
+**One or more channels:** click **Color Shift** in the toolbar. The Reconstruction view turns on to show the result.
 
 ![Color Shift on two channels](images/color_shift.png)
 
@@ -131,23 +156,44 @@ Every channel starts with the average of its original colors. If you change that
 - **Hue**, **Saturation** and **Brightness** change the existing colors.
 - **Apply** keeps the result, **Cancel** drops it. Nothing is dimmed while this window is open, so you see the real colors.
 
-**Back to the original color:** right-click a hex card. **Reset colors** on the Reconstruction view does it for the selected channels, or for all if none is selected.
+**Back to the original, solid color:** right-click a hex card. **Reset colors** in the toolbar does it for the selected channels, or for all if none is selected.
 
 ## Alpha
 
-Both controls are on the Original view.
+### What the alpha means
 
-![The Alpha panel](images/alpha_panel.png)
+Not every texture uses its alpha for transparency. The **Alpha** dropdown in the toolbar says what yours means:
 
-- **Ignore Alpha** treats the whole image as solid. The exported mask is then fully opaque.
-- **Alpha** opens a small panel:
+| Mode | Which pixels count | In the views | Alpha in the mask |
+|---|---|---|---|
+| **Transparency** (default) | those above the cutoff | see-through | the texture's, with your alpha edits |
+| **Data** | all | solid | the texture's, exactly unchanged |
+| **Ignore** | all | solid | fully solid |
+
+Use **Data** if the alpha stores something else, such as roughness or height.
+
+The **Alpha** tab shows the alpha that goes into the mask: black is 0, white is 255.
+
+### Cutoff and edits
+
+These two only work in Transparency mode:
+
+- **Cutoff:** pixels with less alpha than this are treated as empty. They don't count when colors are sorted into channels or coverage is measured, but they keep their alpha in the mask. 0 counts every pixel.
+- **Alpha edits** opens a small panel:
   - **Strength** makes the image more transparent (below 100%) or more solid (above).
   - **Contrast** pushes values towards fully solid or fully transparent. Below 0 it evens them out.
   - **Invert** swaps transparent and solid.
-  - **Cutoff:** pixels with less alpha than this don't count when colors are sorted and coverage is measured. Their alpha is still exported.
-  - **Reset** undoes all of it.
+  - **Reset** undoes all three.
 
-The edited alpha shows in every view and is exported with the mask. Your texture file is never changed.
+![The Alpha edits panel](images/alpha_panel.png)
+
+Your texture file is never changed.
+
+### Transparent colors
+
+A swatch that's half checkered belongs to a color that isn't solid. The left half is the color itself, the right half shows how see-through it is. One color can have a different alpha in different pixels, so the swatch shows the average. Hover it to see the range, for example *Alpha 40% (12 to 100%)*.
+
+Transparent pixels show solid while they're selected, so you can see them. Only completely invisible pixels stay invisible.
 
 ## Exporting
 
@@ -159,18 +205,22 @@ Choose a folder and tick what you need. Your choices are remembered.
 |---|---|
 | **Color map** | the mask to import |
 | **Reconstruction** | a picture of the final look |
-| **Color list (.txt)** | the hex code for each material parameter |
-| **Color data (.json)** | everything about the channels, for scripts |
+| **Color list** (`.txt`) | the color code for each material parameter |
+| **Color data** (`.json`) | everything about the channels, for scripts |
 
-The image types are PNG, TGA, BMP and TIFF, all lossless. JPG isn't offered because it blurs the edges between channels into wrong mask colors. BMP can't store transparency.
+You can rename each file. Your names are kept while the same texture is open. The app never overwrites the texture you imported, and asks before it replaces a file whose name you changed. With the default names, exporting again simply replaces the old files.
 
-**Copy all hex codes** puts the whole list on the clipboard, if you don't need a file.
+The image types are PNG, TGA, BMP and TIFF, all lossless. JPG isn't offered because it blurs the edges between channels into wrong mask colors. BMP can't store alpha.
+
+**Write channel opacity into the mask** multiplies the mask's alpha by each channel's opacity. It's off by default, and only available in Transparency mode when a channel isn't solid. Leave it off if your material already uses the A of the color parameters, or the opacity is applied twice.
+
+**Copy all color codes** puts the whole list on the clipboard, if you don't need a file.
 
 [File formats](FILE_FORMATS.md) describes each file in detail.
 
 ## Saving your work
 
-**Save project** (**Ctrl+S**) stores your channels, colors and alpha settings in a small `.cmproj.json` file. It doesn't contain the texture.
+**Save project** (**Ctrl+S**) stores your channels, their order, colors and alpha settings in a small `.cmproj.json` file. It doesn't contain the texture.
 
 To continue later, import the same texture and choose **File > Load project**. You can also load the project onto a *different* version of the texture: colors the project doesn't know go to the channel with the closest color.
 
@@ -178,9 +228,11 @@ Exporting doesn't save the project. If you have unsaved changes, the app asks be
 
 ## Preferences and updates
 
-**File > Preferences** (**Ctrl+,**) has the theme, text size, UI size and the default export type. Changes show right away, and Cancel puts them back. This is the light theme:
+**File > Preferences** (**Ctrl+,**) has the theme, text size, UI size, the format of color codes and the default export type. Changes show right away, and Cancel puts them back. This is the light theme:
 
 ![The editor in the light theme](images/editor_light.png)
+
+**Color codes** sets how codes are shown and copied everywhere: `B64131`, `#B64131`, `B64131FF` or `#B64131FF`. The last two of 8 digits are the alpha, `FF` is solid. A color that isn't solid always shows them. Wherever you type a code, all four forms work.
 
 The app looks for a new version when it starts and highlights **Update** if there is one. Click it to download and install the update; the app then restarts. Nothing is installed without asking.
 
@@ -195,6 +247,8 @@ The app looks for a new version when it starts and highlights **Update** if ther
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Esc | Deselect; press again to turn the tool off |
 | F | Fit the image to the view |
+| Ctrl and + / - | UI size |
+| Ctrl+Shift and + / - | Text size |
 | Ctrl+, | Preferences |
 | F1 | Short help |
 
@@ -204,4 +258,5 @@ The app looks for a new version when it starts and highlights **Update** if ther
 | Middle-drag, Shift+drag | Pan |
 | Click / Shift+click | Select / add to the selection |
 | Right-click a swatch | Move the color |
+| Drag a channel | Reorder the list |
 | Click / Shift+click / right-click a hex card | Change / copy / reset the color |

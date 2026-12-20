@@ -214,9 +214,9 @@ def form_grid(rows: list[tuple[str, QWidget | QHBoxLayout]]) -> QGridLayout:
 EXPORT_FILES: dict[str, tuple[str, str, str]] = {
     "mask": ("Color map", "The mask to import into Unreal", "save_mask"),
     "reconstruction": ("Reconstruction", "A picture of the final look", "save_reconstruction"),
-    "colors_txt": ("Color list (.txt)", "The hex code of every channel, to read and paste",
+    "colors_txt": ("Color list", "The hex code of every channel, to read and paste",
                    "save_text"),
-    "colors_json": ("Color data (.json)", "Everything about the channels, for scripts", "save_json"),
+    "colors_json": ("Color data", "Everything about the channels, for scripts", "save_json"),
 }
 
 
@@ -260,13 +260,15 @@ class ExportDialog(AppDialog):
         self.defaults = project.default_names()
         self.names: dict[str, QLineEdit] = {}
         self.endings: dict[str, QLabel] = {}
+        for toggle in self.toggles.values():
+            toggle.ensurePolished()              # (its real font, so its width is right)
         first = max(t.sizeHint().width() for t in self.toggles.values())
         rows: list[tuple[str, QWidget | QHBoxLayout]] = [("Folder", row)]
         for name, toggle in self.toggles.items():
             field = self.names[name] = QLineEdit((names or {}).get(name, self.defaults[name]))
             field.setToolTip("The file's name, without its ending")
             ending = self.endings[name] = W.label("")
-            toggle.setMinimumWidth(first)
+            toggle.setFixedWidth(first)
             line = QHBoxLayout()
             line.setSpacing(m.px(10))
             line.addWidget(toggle)

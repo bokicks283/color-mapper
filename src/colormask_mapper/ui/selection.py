@@ -67,10 +67,11 @@ class Selection:
                 selected counts as "already selected". True for pixels;
                 False for swatches, where the click clearly means that color.
         """
-        idx = {int(c) for c in colors}
+        array = np.asarray(colors, dtype=np.int64)
+        idx = set(array.tolist())                # (can be millions: no Python loops here)
         if not idx:
             return
-        by_channel = {c for c in idx if int(labels[c]) in self.channels}
+        by_channel = set(array[np.isin(labels[array], self.channels)].tolist())
         if add:
             if idx <= self.colors | by_channel and not only_add:
                 # Removing a color from a selected channel: select the rest of
