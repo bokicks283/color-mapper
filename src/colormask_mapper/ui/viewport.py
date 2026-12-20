@@ -15,9 +15,12 @@ and the view's ``SmoothPixmapTransform`` hint is off.
 Split view
 ----------
 Each toggle tab that's on gets a :class:`Pane` (the view and a hint text).
-Panes share zoom and position through :class:`ViewSync`:
-when one view changes, the others copy its scale and centre point, so all
-panes always show the same part of the texture.
+:class:`ViewportArea` lays them out: two side by side or stacked, three with
+the first one across the top, four as quadrants.
+
+Panes share zoom and position through :class:`ViewSync`: when one view
+changes, the others copy its scale and centre point, so all panes always
+show the same part of the texture.
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (QBrush, QColor, QImage, QMouseEvent, QPainter, QPaintEvent, QPen,
                            QPixmap, QTransform, QWheelEvent)
 from PySide6.QtWidgets import (QFrame, QGraphicsPixmapItem, QGraphicsScene, QGraphicsView,
-                               QHBoxLayout, QWidget)
+                               QGridLayout, QHBoxLayout, QWidget)
 
 from . import widgets as W
 from .selection import SelectionBar
@@ -84,6 +87,7 @@ class ImageView(QGraphicsView):
     emptyClicked = Signal(object)
     boxSelected = Signal(int, int, int, int, object)
     viewChanged = Signal()          # zoom or scroll position changed by the user
+    resized = Signal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -133,8 +137,6 @@ class ImageView(QGraphicsView):
             self.overlay.setPixmap(QPixmap())
             self._image_size = (0, 0)
             return True
-        first = self._image_size == (0, 0)
-        same_size = self._image_size == (image.width(), image.height())
         pix = QPixmap.fromImage(image)
         if pix.isNull():
             return False
@@ -142,9 +144,9 @@ class ImageView(QGraphicsView):
         self._image_size = (image.width(), image.height())
         # A little margin around the image, so it can be panned to the middle.
         w, h = self._image_size
+        self._syncing = True                # (this may scroll, but it's not the user)
         self.setSceneRect(QRectF(-w, -h, 3 * w, 3 * h))
-        if first or not same_size:
-            self.fit()
+        self._syncing = False
         return True
 
     def set_overlay(self, pixmap: QPixmap | None) -> None:
@@ -165,13 +167,13 @@ class ImageView(QGraphicsView):
     def zoom(self) -> float:
         return self.transform().m11()
 
-    def fit(self) -> None:
-        """Zoom so the whole image fits, centred."""
-        if not self.has_image():
-            return
-        w, h = self._image_size
-        self.fitInView(QRectF(0, 0, w, h), Qt.AspectRatioMode.KeepAspectRatio)
-        self.viewChanged.emit()
+    def image_center(self) -> QPointF:
+        return QPointF(self._image_size[0] / 2, self._image_size[1] / 2)
+
+    def fit_zoom(self) -> float:
+        """The largest zoom at which the whole image fits."""
+        room, (w, h) = self.viewport().size(), self._image_size
+        return max(1e-4, min((room.width() - 4) / w, (room.height() - 4) / h))
 
     def set_zoom(self, factor: float) -> None:
         factor = max(MIN_ZOOM, min(MAX_ZOOM, factor))
@@ -185,7 +187,8 @@ class ImageView(QGraphicsView):
         """Copy another view's zoom and centre (used by ViewSync)."""
         self._syncing = True
         try:
-            self.set_zoom(zoom)
+            # Not set_zoom: a huge image may need less than MIN_ZOOM to fit.
+            self.setTransform(QTransform.fromScale(zoom, zoom))
             self.centerOn(center)
         finally:
             self._syncing = False
@@ -194,12 +197,18 @@ class ImageView(QGraphicsView):
         if not self._syncing:
             self.viewChanged.emit()
 
+    def resizeEvent(self, event) -> None:
+        self._syncing = True                # Qt scrolls to keep the centre: not the user
+        super().resizeEvent(event)
+        self._syncing = False
+        self.resized.emit()
+
     def wheelEvent(self, event: QWheelEvent) -> None:
         if not self.has_image():
             return
         steps = event.angleDelta().y() / 120          # one notch = 120
         factor = 1.25 ** steps
-        new = max(MIN_ZOOM, min(MAX_ZOOM, self.zoom() * factor))
+        new = max(min(MIN_ZOOM, self.zoom()), min(MAX_ZOOM, self.zoom() * factor))
         self.scale(new / self.zoom(), new / self.zoom())
         self.viewChanged.emit()
 
@@ -296,38 +305,55 @@ class ImageView(QGraphicsView):
 
 
 class ViewSync:
-    """Keeps several ImageViews at the same zoom and position."""
+    """Keeps several ImageViews at the same zoom and position.
+
+    ``fitted`` is True until the user zooms or pans. As long as it is, the
+    image is fitted again whenever the views change size.
+    """
 
     def __init__(self):
         self.views: list[ImageView] = []
+        self.fitted = True
+        self._zoom, self._center = 1.0, QPointF()     # what the user chose, if not fitted
         self._busy = False
 
     def add(self, view: ImageView) -> None:
         self.views.append(view)
         view.viewChanged.connect(lambda v=view: self._follow(v))
+        view.resized.connect(self.arrange)
 
-    def remove(self, view: ImageView) -> None:
-        if view in self.views:
-            self.views.remove(view)
+    def _showing(self) -> list[ImageView]:
+        return [v for v in self.views if v.isVisible() and v.has_image()]
 
     def _follow(self, leader: ImageView) -> None:
         if self._busy:
             return
         self._busy = True
         try:
-            zoom, center = leader.zoom(), leader.center_point()
-            for v in self.views:
-                if v is not leader and v.isVisible() and v.has_image():
-                    v.apply_view(zoom, center)
+            self.fitted = False
+            self._zoom, self._center = leader.zoom(), leader.center_point()
+            for v in self._showing():
+                if v is not leader:
+                    v.apply_view(self._zoom, self._center)
         finally:
             self._busy = False
 
-    def match(self, follower: ImageView) -> None:
-        """Bring a newly shown view to the others' zoom and position."""
-        for v in self.views:
-            if v is not follower and v.isVisible() and v.has_image():
-                follower.apply_view(v.zoom(), v.center_point())
-                return
+    def fit(self) -> None:
+        """Zoom so the whole image fits in every view, also the smallest."""
+        self.fitted = True
+        self.arrange()
+
+    def arrange(self) -> None:
+        """Bring all views to the shared zoom and position (after one was
+        shown, resized or got a new image)."""
+        views = self._showing()
+        if not views:
+            return
+        zoom, center = self._zoom, self._center
+        if self.fitted:
+            zoom, center = min(v.fit_zoom() for v in views), views[0].image_center()
+        for v in views:
+            v.apply_view(zoom, center)
 
 
 class Pane(QFrame):
@@ -343,6 +369,7 @@ class Pane(QFrame):
         self.hint = W.label("", "hint")
         self.hint.setParent(self)
         self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
     def set_hint(self, text: str) -> None:
         self.hint.setText(text)
         self.hint.setVisible(bool(text))
@@ -353,9 +380,19 @@ class Pane(QFrame):
         self.hint.setGeometry(self.rect())       # over the view, not in the layout
 
 
+def places(count: int, stacked: bool) -> list[tuple[int, int, int, int]]:
+    """Where ``count`` views go: the (row, column, rows, columns) of each."""
+    if count == 2 and not stacked:
+        return [(0, 0, 1, 1), (0, 1, 1, 1)]
+    if count <= 2:
+        return [(row, 0, 1, 1) for row in range(count)]
+    quarters = [(0, 0, 1, 1), (0, 1, 1, 1), (1, 0, 1, 1), (1, 1, 1, 1)]
+    return [(0, 0, 1, 2), *quarters[2:]] if count == 3 else quarters
+
+
 class ViewportArea(QFrame):
     """The image area: one rounded unit holding the panes of the toggle tabs
-    that are on, side by side with equal widths.
+    that are on, in a grid (see :func:`places`).
 
     The divider lines are simply this frame's background, showing through a
     2-pixel gap between the panes.
@@ -366,29 +403,41 @@ class ViewportArea(QFrame):
         self.setProperty("card", "views")
         self.sync = ViewSync()
         self.panes: dict[str, Pane] = {}
-        self.row = QHBoxLayout(self)
-        self.row.setContentsMargins(0, 0, 0, 0)
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self._shown: list[str] = []
         for name in names:
-            pane = Pane(name)
+            pane = Pane(name, self)
             self.panes[name] = pane
             self.sync.add(pane.view)
-            self.row.addWidget(pane, 1)       # stretch 1 each = equal widths
             pane.hide()
         self.corners = W.CornerOverlay(self, square_top_right=True, inner_shadow=True)
         self.selection_bar = SelectionBar(self)
         self._margin = 14
 
     def apply_metrics(self, m: Metrics, palette: Palette) -> None:
-        self.row.setSpacing(2)
+        self.grid.setSpacing(2)
         self.corners.set_look(palette.window, m)
         self.selection_bar.apply_metrics(m)
         self._margin = m.px(14)
         for pane in self.panes.values():
             pane.view.set_colors(palette)
 
-    def set_visible_panes(self, names: list[str]) -> None:
-        for name, pane in self.panes.items():
-            pane.setVisible(name in names)
+    def set_layout(self, names: list[str], stacked: bool) -> None:
+        """Show these views, in this order. ``stacked``: two of them go on
+        top of each other instead of side by side."""
+        self._shown = list(names)
+        for pane in self.panes.values():
+            self.grid.removeWidget(pane)
+            pane.setVisible(pane.name in names)
+        spots = places(len(names), stacked)
+        for name, spot in zip(names, spots):
+            self.grid.addWidget(self.panes[name], *spot)
+        for i in range(2):                       # equal rows and columns; unused ones get nothing
+            self.grid.setRowStretch(i, int(any(s[0] == i for s in spots)))
+            self.grid.setColumnStretch(i, int(any(s[1] <= i < s[1] + s[3] for s in spots)))
+        self.grid.activate()
+        self.sync.arrange()
         self.corners.raise_()
         self.selection_bar.raise_()
 
@@ -406,5 +455,12 @@ class ViewportArea(QFrame):
         super().resizeEvent(event)
         self.place_bar()
 
+    def clear_images(self) -> None:
+        """Empty the views. The next image is fitted."""
+        for pane in self.panes.values():
+            pane.view.set_image(None)
+        self.sync.fitted = True
+
     def visible_names(self) -> list[str]:
-        return [n for n, p in self.panes.items() if p.isVisibleTo(self)]
+        """The views that are on, in the order of their tabs."""
+        return list(self._shown)

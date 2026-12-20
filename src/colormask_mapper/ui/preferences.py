@@ -119,6 +119,24 @@ class Prefs:
         self.store.setValue("sidebar_width", int(value))
 
     @property
+    def tab_order(self) -> list[str]:
+        """The views' tabs from left to right. May be incomplete (see toolbar.TabBar)."""
+        return str(self._get("tab_order", "")).split("+")
+
+    @tab_order.setter
+    def tab_order(self, names: list[str]) -> None:
+        self.store.setValue("tab_order", "+".join(names))
+
+    @property
+    def stacked_views(self) -> bool:
+        """With two views on: one above the other instead of side by side."""
+        return bool(self._num("stacked_views", 0, 0, 1))
+
+    @stacked_views.setter
+    def stacked_views(self, on: bool) -> None:
+        self.store.setValue("stacked_views", int(on))
+
+    @property
     def last_dir(self) -> str:
         return str(self._get("last_dir", ""))
 

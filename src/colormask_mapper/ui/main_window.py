@@ -45,8 +45,8 @@ import numpy as np
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import (QAction, QCloseEvent, QGuiApplication, QImage, QKeyEvent, QKeySequence,
                            QPixmap, QResizeEvent, QShowEvent)
-from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMenu,
-                               QPushButton, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QFileDialog, QMainWindow, QMenu, QToolButton,
+                               QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, palette, updater
 from ..core import MAX_GROUPS, PROJECT_SUFFIX, ColorMaskProject, Settings, Snapshot
@@ -61,7 +61,7 @@ from .render import render_input, render_overlays, render_views
 from .selection import Selection
 from .theme import build_stylesheet
 from .titlebar import TitleBar, native_frame_for
-from .toolbar import PICK, SIMILAR, HeadRow, ToolBar, ToolButton
+from .toolbar import PICK, SIMILAR, HeadRow, TabBar, ToolBar, ToolButton
 from .update_dialog import UpdateDialog
 from .viewport import ViewportArea
 from .workers import JobRunner
@@ -230,6 +230,7 @@ class MainWindow(QMainWindow):
         t.toleranceChanged.connect(self._on_tolerance)
         t.colors_button.clicked.connect(lambda: self.show_color_list(ALL))
         t.fit_button.clicked.connect(self.fit_views)
+        t.split_button.clicked.connect(self._toggle_split)
         t.k_stepper.valueChanged.connect(lambda k: self.auto_assign(k=k))
         t.detail.committed.connect(lambda v: self.auto_assign(detail=v))
         t.auto_button.clicked.connect(lambda: self.auto_assign())
@@ -252,7 +253,12 @@ class MainWindow(QMainWindow):
         self.view_col = QVBoxLayout(self.view_card)
         self.view_col.setContentsMargins(0, 0, 0, 0)
         self.view_col.setSpacing(0)
-        self.head = HeadRow(self.toolbar, self._build_tabs())
+        self.tabs = TabBar(TABS, self.prefs.tab_order)
+        self.tab_buttons = self.tabs.buttons
+        self.tab_buttons["Original"].setChecked(True)
+        self.tabs.toggled.connect(self._on_tab_toggled)
+        self.tabs.orderChanged.connect(self._on_tabs_moved)
+        self.head = HeadRow(self.toolbar, self.tabs)
         self.view_col.addWidget(self.head)
         self.viewport = ViewportArea(list(TABS))
         self.view_col.addWidget(self.viewport, 1)
@@ -304,26 +310,6 @@ class MainWindow(QMainWindow):
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
         self._restore_sidebar()             # only now is the real window width known
-
-    def _build_tabs(self) -> QWidget:
-        """Toggle tabs: any combination can be on (at least one); the
-        viewport splits evenly between the ones that are on."""
-        self.tab_buttons: dict[str, QPushButton] = {}
-        host = QWidget()
-        row = QHBoxLayout(host)
-        row.setContentsMargins(14, 0, 0, 0)      # room for the first tab's shadow
-        row.setSpacing(8)
-        for name, what in TABS.items():
-            b = QPushButton(name)
-            b.setProperty("tab", True)
-            b.setCheckable(True)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setToolTip(f"{name}: {what}.\nClick to show or hide it. Several can be on at once.")
-            b.toggled.connect(lambda on, n=name: self._on_tab_toggled(n, on))
-            self.tab_buttons[name] = b
-            row.addWidget(b)
-        self.tab_buttons["Original"].setChecked(True)
-        return host
 
     def _connect_views(self) -> None:
         self.alpha_panel = AlphaPanel(self)
@@ -607,8 +593,7 @@ class MainWindow(QMainWindow):
     def _render_next(self) -> None:
         p = self.project
         if p is None:
-            for pane in self.viewport.panes.values():
-                pane.view.set_image(None)
+            self.viewport.clear_images()
             return
         views = tuple(n for n in self.viewport.visible_names() if n in self._stale)
         if self.renders.busy or not views:
@@ -625,10 +610,7 @@ class MainWindow(QMainWindow):
                 if not pane.view.set_image(image):
                     pane.set_hint("This image is too large for the graphics driver to show "
                                   "(it can still be processed and exported).")
-            # A newly shown pane joins the others' zoom and position.
-            for name in self.viewport.visible_names():
-                self.viewport.sync.match(self.viewport.panes[name].view)
-                break
+            self.viewport.sync.arrange()         # a new one joins the others' zoom and position
         self._render_next()
 
     def _update_overlay(self) -> None:
@@ -657,12 +639,24 @@ class MainWindow(QMainWindow):
             self.viewport.panes[name].view.set_overlay(pixmaps[id(image)])
 
     def fit_views(self) -> None:
-        for name in self.viewport.visible_names():
-            self.viewport.panes[name].view.fit()
+        self.viewport.sync.fit()
 
     def _apply_tabs(self) -> None:
-        names = [n for n, b in self.tab_buttons.items() if b.isChecked()]
-        self.viewport.set_visible_panes(names)
+        """Lay out the views whose tabs are on."""
+        names, stacked = self.tabs.on(), self.prefs.stacked_views
+        self.viewport.set_layout(names, stacked)
+        split = self.toolbar.split_button
+        split.icon_name = "rows" if stacked else "columns"
+        split.update()
+        W.set_available(split, len(names) == 2, "Turn on exactly two views")
+
+    def _toggle_split(self) -> None:
+        self.prefs.stacked_views = not self.prefs.stacked_views
+        self._apply_tabs()
+
+    def _on_tabs_moved(self, order: list[str]) -> None:
+        self.prefs.tab_order = order
+        self._apply_tabs()
 
     def _on_tab_toggled(self, name: str, on: bool) -> None:
         if not on and not any(b.isChecked() for b in self.tab_buttons.values()):
@@ -672,8 +666,6 @@ class MainWindow(QMainWindow):
             b.setChecked(True)
             b.blockSignals(False)
             return
-        if not hasattr(self, "viewport"):
-            return                          # still building the window
         self._apply_tabs()
         if on:
             self._render_next()             # draws it if it's out of date
@@ -716,8 +708,7 @@ class MainWindow(QMainWindow):
             if self.color_list is not None:
                 self.color_list.hide()
             self.prefs.last_dir = str(Path(path).parent)
-            for pane in self.viewport.panes.values():
-                pane.view.set_image(None)       # the next image fits itself to the view
+            self.viewport.clear_images()
             self.refresh()
 
         self.jobs.run(work, done, self._job_failed(f"Opening {Path(path).name}"),

@@ -4,10 +4,15 @@ views, dragging the tabs, and the tools that sit on the views."""
 import re
 
 import numpy as np
+import pytest
+from PIL import Image
+from PySide6.QtCore import QPoint, QRectF, Qt
+from PySide6.QtGui import QMouseEvent
+from PySide6.QtTest import QTest
 
 from conftest import TWELVE, make_stripes
-from test_ui_round3 import NONE, SHIFT, open_image, win  # noqa: F401
-from test_ui_round3b import half_clear
+from test_ui_round3 import NONE, SHIFT, open_image, wait_idle, win  # noqa: F401
+from test_ui_round3b import half_clear, mouse
 
 
 def bar_text(win) -> str:
@@ -80,3 +85,142 @@ def test_status_pills_wrap_inside_the_bar(win, qtbot):
         assert bar.rect().contains(spot)
         tops.add(spot.y())
     assert len(tops) > 1
+
+
+# --------------------------------------------------- layout of the views ------
+
+def turn_on(win, qtbot, *names):
+    for name in names:                                    # (the last one can't be turned off)
+        win.tab_buttons[name].setChecked(True)
+    for name, b in win.tab_buttons.items():
+        b.setChecked(name in names)
+    wait_idle(qtbot, win)
+    qtbot.wait(20)
+
+
+def spots(win) -> list[tuple[float, ...]]:
+    """Left, top, width and height of each view, in halves of the area."""
+    area = win.viewport.rect()
+    out = []
+    for name in win.viewport.visible_names():
+        g = win.viewport.panes[name].geometry()
+        out.append(tuple(round(v * 2) / 2 for v in (
+            g.x() / area.width(), g.y() / area.height(),
+            g.width() / area.width(), g.height() / area.height())))
+    return out
+
+
+def test_layouts(win, qtbot):
+    split = win.toolbar.split_button
+    turn_on(win, qtbot, "Color Map")
+    assert spots(win) == [(0, 0, 1, 1)] and not split.isEnabled()
+    assert "exactly two" in split.toolTip()
+    turn_on(win, qtbot, "Original", "Alpha")
+    assert spots(win) == [(0, 0, .5, 1), (.5, 0, .5, 1)] and split.isEnabled()
+    split.click()
+    qtbot.wait(20)
+    assert spots(win) == [(0, 0, 1, .5), (0, .5, 1, .5)]
+    assert split.icon_name == "rows" and win.prefs.stacked_views
+    turn_on(win, qtbot, "Original", "Reconstruction", "Alpha")
+    assert spots(win) == [(0, 0, 1, .5), (0, .5, .5, .5), (.5, .5, .5, .5)]
+    assert not split.isEnabled()
+    turn_on(win, qtbot, *win.tab_buttons)
+    assert spots(win) == [(0, 0, .5, .5), (.5, 0, .5, .5), (0, .5, .5, .5), (.5, .5, .5, .5)]
+
+
+def all_visible(win) -> bool:
+    for name in win.viewport.visible_names():
+        view = win.viewport.panes[name].view
+        seen = view.mapToScene(view.viewport().rect()).boundingRect()
+        if not seen.contains(QRectF(view.item.pixmap().rect())):
+            return False
+    return True
+
+
+@pytest.mark.parametrize("size", [(600, 60), (60, 600), (300, 300)])
+def test_fit_shows_the_whole_image_in_every_view(open_image, qtbot, size):
+    win = open_image(Image.new("RGBA", size, (200, 30, 30, 255)))
+    for count in (1, 2, 3, 4, 2):
+        turn_on(win, qtbot, *list(win.tab_buttons)[:count])      # stays fitted by itself
+        assert all_visible(win)
+        zooms = {win.viewport.panes[n].view.zoom() for n in win.viewport.visible_names()}
+        assert len(zooms) == 1
+    win._toggle_split()
+    qtbot.wait(20)
+    assert all_visible(win)
+    win.resize(1100, 700)
+    qtbot.wait(20)
+    assert all_visible(win)
+
+
+def test_own_zoom_survives_a_new_layout(win, qtbot):
+    view = win.viewport.panes["Original"].view
+    view.set_zoom(40)
+    view.centerOn(20, 5)
+    view.viewChanged.emit()
+    center = view.center_point()
+    turn_on(win, qtbot, "Original", "Color Map", "Reconstruction")
+    for name in win.viewport.visible_names():
+        v = win.viewport.panes[name].view
+        assert v.zoom() == 40 and (v.center_point() - center).manhattanLength() < 0.2
+    win.fit_views()
+    assert all_visible(win)
+
+
+# --------------------------------------------------------- moving the tabs ------
+
+def drag_tab(win, name: str, to_x: int, release=True) -> None:
+    """Drag a tab to ``to_x`` (measured in the tab bar)."""
+    T = QMouseEvent.Type
+    tab = win.tab_buttons[name]
+    start = tab.mapToGlobal(tab.rect().center())
+    goal = QPoint(win.tabs.mapToGlobal(QPoint(to_x, 0)).x(), start.y())
+    mouse(tab, T.MouseButtonPress, start)
+    for i in range(1, 6):
+        mouse(tab, T.MouseMove, start + (goal - start) * i / 5)
+    if release:
+        mouse(tab, T.MouseButtonRelease, goal)
+
+
+def test_dragging_tabs_moves_the_views(win, qtbot):
+    turn_on(win, qtbot, "Original", "Color Map", "Reconstruction")
+    drag_tab(win, "Reconstruction", 5)                    # to the far left
+    qtbot.wait(20)
+    assert win.tabs.order == ["Reconstruction", "Original", "Color Map", "Alpha"]
+    xs = [win.tab_buttons[n].x() for n in win.tabs.order]
+    assert xs == sorted(xs) and win.tab_buttons["Reconstruction"].isChecked()
+    assert win.viewport.visible_names() == ["Reconstruction", "Original", "Color Map"]
+    assert win.viewport.panes["Reconstruction"].width() == win.viewport.width()
+    drag_tab(win, "Reconstruction", win.tabs.width())     # to the far right, past one that's off
+    assert win.tabs.order == ["Original", "Color Map", "Alpha", "Reconstruction"]
+    assert not win.undo_stack and not win.is_unsaved()
+    from colormask_mapper.ui.main_window import MainWindow
+    again = MainWindow(win.prefs, check_updates=False)    # "restart"
+    qtbot.addWidget(again)
+    assert again.tabs.order == win.tabs.order
+
+
+def test_tab_drag_line_esc_and_click(win):
+    tab, target = win.tab_buttons["Color Map"], win.tab_buttons["Alpha"]
+    win._on_channel_clicked(1, NONE)
+    drag_tab(win, "Color Map", target.x() + 5, release=False)
+    line = win.tabs.drop_line
+    assert line.isVisible()
+    assert win.tab_buttons["Reconstruction"].geometry().right() < line.geometry().center().x() < target.x()
+    QTest.keyClick(win, Qt.Key.Key_Escape)
+    assert not line.isVisible() and win.selection.channels == [1]        # Esc didn't deselect
+    mouse(tab, QMouseEvent.Type.MouseButtonRelease, tab.mapToGlobal(QPoint(5, 5)))
+    assert win.tabs.order[1] == "Color Map" and not tab.isChecked()
+    QTest.mouseClick(tab, Qt.MouseButton.LeftButton)
+    assert tab.isChecked()
+    QTest.mouseClick(tab, Qt.MouseButton.LeftButton)
+    assert not tab.isChecked()
+    QTest.keyClick(win, Qt.Key.Key_Escape)
+    assert not win.selection
+
+
+def test_broken_tab_order_is_repaired(qtbot):
+    from colormask_mapper.ui.toolbar import TabBar
+    bar = TabBar({"A": "a", "B": "b", "C": "c"}, ["C", "nonsense", "C", ""])
+    qtbot.addWidget(bar)
+    assert bar.order == ["C", "A", "B"]

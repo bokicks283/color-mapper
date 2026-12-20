@@ -10,9 +10,11 @@ in a 0..1 square (see ``_draw``), which the button scales to its size.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPaintEvent, QPen
-from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QPushButton, QWidget
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import (QColor, QKeyEvent, QMouseEvent, QPainter, QPainterPath, QPaintEvent,
+                           QPen)
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QFrame, QHBoxLayout, QPushButton,
+                               QWidget)
 
 from ..core import MAX_GROUPS
 from . import theme
@@ -104,6 +106,12 @@ class ToolButton(QAbstractButton):
                 for sy in (1, -1):
                     far_x, far_y = .5 - .20 * sx, .5 - .20 * sy
                     line((.5 - .08 * sx, far_y), (far_x, far_y), (far_x, .5 - .08 * sy))
+        elif kind in ("columns", "rows"):        # two views, side by side or stacked
+            p.drawRoundedRect(QRectF(.28, .31, .44, .38), .05, .05)
+            if kind == "columns":
+                line((.50, .31), (.50, .69))
+            else:
+                line((.28, .50), (.72, .50))
         elif kind == "box":                      # a dashed selection rectangle
             pen.setDashPattern([2.0, 2.0])
             p.setPen(pen)
@@ -145,6 +153,8 @@ class ToolBar(QWidget):
                    "Shift+drag adds more.", checkable=True)
         self.colors_button = ToolButton("colors", "All colors: a window with every color of the image")
         self.fit_button = ToolButton("fit", "Fit the image to the view (F)")
+        self.split_button = ToolButton("columns", "Split: show two views side by side, or one "
+                                                  "above the other")
         # -- channels
         self.k_stepper = W.Stepper("Channels:", 1, MAX_GROUPS, 8,
                                    tooltip="How many channels Auto Assign creates")
@@ -170,12 +180,14 @@ class ToolBar(QWidget):
         self.reset_button = W.pill("Reset colors", tooltip="Back to the original colors, for the "
                                                            "selected channels or for all")
 
-        self.icons = (self.similar_button, self.box_button, self.colors_button, self.fit_button)
+        self.icons = (self.similar_button, self.box_button, self.colors_button, self.fit_button,
+                      self.split_button)
         self.pill_groups = (self.tolerance, self.k_stepper, self.detail, self.cutoff)
         self.flow = W.FlowLayout(self)
         self.groups: list[W.FlowLayout] = []
         contents: tuple[tuple[QWidget, ...], ...] = (
-            (self.similar_button, self.tolerance, self.box_button, self.colors_button, self.fit_button),
+            (self.similar_button, self.tolerance, self.box_button, self.colors_button, self.fit_button,
+             self.split_button),
             (self.k_stepper, self.detail, self.auto_button),
             (self.alpha_mode, self.cutoff, self.alpha_button),
             (self.shift_button, self.reset_button))
@@ -240,6 +252,132 @@ class ToolBar(QWidget):
         self._small = False
         self._size_sliders()
         self._widest = max(group.sizeHint().width() for group in self.groups)
+
+
+class TabBar(QWidget):
+    """The toggle tabs of the views. Any combination can be on.
+
+    A click turns a view on or off. Dragging a tab moves it, which also moves
+    its view. (The drag works like the one in channel_panel.py.)
+    """
+
+    toggled = Signal(str, bool)
+    orderChanged = Signal(list)
+
+    DRAG_START = 8                               # pixels before a press becomes a drag
+
+    def __init__(self, tabs: dict[str, str], order: list[str], parent: QWidget | None = None):
+        """``tabs``: name -> what the view shows. ``order`` may be incomplete
+        or contain other names (it comes from the stored preferences)."""
+        super().__init__(parent)
+        known = list(dict.fromkeys(n for n in order if n in tabs))
+        self.order = known + [n for n in tabs if n not in known]
+        self._pressed = ""                       # the tab the mouse button went down on
+        self._start = QPointF()
+        self._active = self._cancelled = False   # it's a drag; it was ended with Esc
+        self._place = 0                          # where the tab would land
+        self.buttons: dict[str, QPushButton] = {}
+        self.row = QHBoxLayout(self)
+        self.row.setContentsMargins(14, 0, 0, 0)     # room for the first tab's shadow
+        self.row.setSpacing(8)
+        for name, what in tabs.items():
+            b = QPushButton(name)
+            b.setProperty("tab", True)
+            b.setCheckable(True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setToolTip(f"{name}: {what}.\nClick to show or hide it. Several can be on at once."
+                         "\nDrag to change the order of the tabs and the views.")
+            b.toggled.connect(lambda on, n=name: self.toggled.emit(n, on))
+            b.installEventFilter(self)
+            self.buttons[name] = b
+        self._fill()
+        self.drop_line = QFrame(self)            # shows where a dragged tab would land
+        self.drop_line.hide()
+
+    def _fill(self) -> None:
+        for name in self.order:
+            self.row.removeWidget(self.buttons[name])
+            self.row.addWidget(self.buttons[name])
+            self.buttons[name].raise_()          # each lies on its left neighbor's shadow
+
+    def on(self) -> list[str]:
+        """The tabs that are on, from left to right."""
+        return [n for n in self.order if self.buttons[n].isChecked()]
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        """Called with every event of a tab, before the tab gets it (and during
+        a drag with every event of the app, to hear Esc). True means "done"."""
+        kind = event.type()
+        if self._active and isinstance(event, QKeyEvent) and event.key() == Qt.Key.Key_Escape:
+            if kind == QEvent.Type.ShortcutOverride:
+                event.accept()                   # "don't use it as the shortcut for Deselect"
+            elif kind == QEvent.Type.KeyPress:
+                self._stop()
+                self._cancelled = True           # ignore the rest until the button is let go
+            return True
+        if not isinstance(event, QMouseEvent) or obj not in self.buttons.values():
+            return False
+        if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = next(n for n, b in self.buttons.items() if b is obj)
+            self._start, self._cancelled = event.globalPosition(), False
+        elif kind == QEvent.Type.MouseMove and self._pressed:
+            x = event.globalPosition().x()
+            if not self._active and not self._cancelled and \
+                    abs(x - self._start.x()) >= self.DRAG_START:
+                self._begin()
+            if self._active:
+                self._show_drop(x - self.mapToGlobal(QPoint(0, 0)).x())
+            return self._active or self._cancelled
+        elif kind == QEvent.Type.MouseButtonRelease and self._pressed and \
+                event.button() == Qt.MouseButton.LeftButton:
+            name, self._pressed = self._pressed, ""
+            if not self._active:
+                return self._cancelled           # False: it was a click, the tab handles it
+            self._stop()
+            order = [n for n in self.order if n != name]
+            order.insert(self._place, name)
+            if order != self.order:
+                self.order = order
+                self._fill()
+                self.orderChanged.emit(list(order))
+            return True
+        return False
+
+    def _begin(self) -> None:
+        self._active = True
+        button = self.buttons[self._pressed]
+        button.setDown(False)
+        button.setCursor(Qt.CursorShape.ClosedHandCursor)
+        pal, m = theme.current()
+        self.drop_line.setStyleSheet(f"background: {pal.accent}; border-radius: {m.px(2)}px;")
+        app = QApplication.instance()
+        if app is not None:                      # to hear Esc, whatever has the focus
+            app.installEventFilter(self)
+
+    def _stop(self) -> None:
+        self._active = False
+        self.drop_line.hide()
+        for b in self.buttons.values():
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+
+    def _show_drop(self, x: float) -> None:
+        """Put the line between the two tabs the mouse is closest to."""
+        others = [n for n in self.order if n != self._pressed]
+        self._place = sum(self.buttons[n].geometry().center().x() < x for n in others)
+        wide, gap = theme.current()[1].px(4), self.row.spacing()
+        # Left of the tab that would follow (as long as the dragged one is
+        # still at its old place), or at the very end.
+        slot = self._place + (self._place > self.order.index(self._pressed))
+        if slot < len(self.order):
+            at = self.buttons[self.order[slot]].x() - (gap + wide) // 2
+        else:
+            at = self.width() - wide
+        self.drop_line.setGeometry(at, 0, wide, self.height())
+        self.drop_line.show()
+        self.drop_line.raise_()
 
 
 class HeadRow(QWidget):

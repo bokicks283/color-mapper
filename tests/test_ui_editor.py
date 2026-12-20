@@ -93,8 +93,9 @@ def test_tabs_split_the_viewport_evenly(opened, qtbot):
     qtbot.wait(50)
     names = opened.viewport.visible_names()
     assert names == ["Original", "Color Map", "Reconstruction"]
-    widths = [opened.viewport.panes[n].width() for n in names]
-    assert max(widths) - min(widths) <= 2
+    top, left, right = (opened.viewport.panes[n].geometry() for n in names)
+    assert top.width() == opened.viewport.width() and abs(left.width() - right.width()) <= 1
+    assert abs(top.height() - left.height()) <= 1 and left.height() == right.height()
 
 
 def test_last_tab_cannot_be_turned_off(opened):
@@ -274,10 +275,12 @@ def test_split_views_are_one_unit(opened, qtbot):
     for b in opened.tab_buttons.values():
         b.setChecked(True)
     qtbot.wait(30)
-    panes = [opened.viewport.panes[n].geometry() for n in opened.viewport.visible_names()]
-    for a, b in zip(panes, panes[1:]):
-        assert b.left() - a.right() - 1 == 2          # only the divider line
-    assert panes[0].left() == 0 and panes[-1].right() == opened.viewport.rect().right()
+    a, b, c, d = (opened.viewport.panes[n].geometry() for n in opened.viewport.visible_names())
+    for left, right in ((a, b), (c, d)):
+        assert right.left() - left.right() - 1 == 2   # only the divider line
+    for top, bottom in ((a, c), (b, d)):
+        assert bottom.top() - top.bottom() - 1 == 2
+    assert a.united(d) == opened.viewport.rect()
 
 
 def test_wider_sidebar_widens_the_cards_and_is_remembered(opened, qtbot):
