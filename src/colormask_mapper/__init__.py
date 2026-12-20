@@ -11,7 +11,7 @@ Keep the format ``MAJOR.MINOR.PATCH`` (semantic versioning):
 bump PATCH for bug fixes, MINOR for new features, MAJOR for breaking changes.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 # The GitHub repository ("owner/name") that releases are published to.
 # The update checker asks GitHub's API for the latest release of this repo.
