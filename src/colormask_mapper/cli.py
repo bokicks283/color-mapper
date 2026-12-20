@@ -62,6 +62,9 @@ def build_parser() -> argparse.ArgumentParser:
     alpha.add_argument("--alpha-threshold", type=int, default=None, metavar="N",
                        help="pixels with alpha below N (0-255) are treated as transparent: "
                             "ignored when assigning channels, alpha kept in the output (default 8)")
+    alpha.add_argument("--alpha-data", action="store_true",
+                       help="the alpha isn't transparency but other data (roughness, height...): "
+                            "every pixel counts and the alpha is copied to the mask unchanged")
     alpha.add_argument("--ignore-alpha", action="store_true",
                        help="treat every pixel as opaque and output a fully opaque mask")
 
@@ -134,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
     settings = Settings(
         k=args.channels,
         alpha_threshold=8 if args.alpha_threshold is None else args.alpha_threshold,
-        ignore_alpha=args.ignore_alpha,
+        alpha_mode="ignore" if args.ignore_alpha else "data" if args.alpha_data else "transparency",
         seed=args.seed,
         detail_balance=args.detail_balance,
         image_format=args.format,

@@ -48,7 +48,7 @@ def test_picker(qtbot):
     d.hex_box.textEdited.emit("#0080F")                   # incomplete: ignored
     assert not seen
     d.hex_box.textEdited.emit("#0080FF")
-    assert d.color() == seen[-1] == (0, 128, 255)
+    assert (*d.color(), 255) == seen[-1] == (0, 128, 255, 255)
     d.square.dragged.emit(1.0, 1.0)                       # bottom: black
     assert d.color() == (0, 0, 0) and d.hex_box.text() == "000000"
     d.square.dragged.emit(1.0, 0.0)                       # the hue survived being black
@@ -83,7 +83,7 @@ def test_editing_a_channel_color(win, qtbot, monkeypatch, ok):
     assert p.output_rgb(2) == original
     win.redo()
     win.channels.resetColorRequested.emit(2)
-    assert p.output_rgb(2) == original and not win.reset_pill.isEnabled()
+    assert p.output_rgb(2) == original and not win.toolbar.reset_button.isEnabled()
 
 
 # ------------------------------------------------------- Color Shift ------
@@ -118,7 +118,7 @@ def test_shift_all_and_cancel(win, qtbot):
     d = win.color_shift
     assert d is not None and d.all_button.isChecked() and len(win._shift_targets()) == p.num_groups
     d.strength.slider.setValue(100)                       # everything becomes the tint
-    assert set(win.preview_colors.values()) == {d.tint}
+    assert set(win.preview_colors.values()) == {(*d.tint, 255)}
     wait_idle(qtbot, win)
     assert rgb(shown(win, stripe(2))) == d.tint
     d.reject()
@@ -152,15 +152,15 @@ def test_alpha_panel(win, qtbot):
     assert shown(win, 3, "Original").alpha() == 50 and p.settings.alpha_strength == 100
     panel.strength.slider.setSliderDown(False)
     assert p.settings.alpha_strength == 50 and len(win.undo_stack) == 1
-    assert win.alpha_pill.text() == "Alpha (edited)"
+    assert win.toolbar.alpha_button.text() == "Alpha edits*"
     panel.invert.click()
     wait_idle(qtbot, win)
     assert shown(win, 3).alpha() == round(155 * 0.5)      # in the other views as well
     coverage = p.total_counted
-    panel.cutoff.slider.setValue(90)                      # the cutoff uses the edited alpha
+    win.toolbar.cutoff.slider.setValue(90)                    # the cutoff uses the edited alpha
     assert p.total_counted != coverage
     panel.reset_button.click()
-    assert not p.settings.alpha_edited and p.settings.alpha_threshold == 8
+    assert not p.settings.alpha_edited and p.settings.alpha_threshold == 90
     win.undo()
     assert p.settings.alpha_invert and panel.invert.isChecked()
 
@@ -168,7 +168,8 @@ def test_alpha_panel(win, qtbot):
 # ------------------------------------------------------------ export ------
 
 def test_export_dialog(win, tmp_path):
-    dlg = ExportDialog(str(tmp_path), "tga", win.prefs.export_files, win)
+    win.project.settings.image_format = "tga"
+    dlg = ExportDialog(win.project, str(tmp_path), win.prefs.export_files, parent=win)
     assert dlg.files() == {"mask"}                        # only the color map by default
     assert dlg.rle.isEnabled()
     dlg.fmt.setCurrentText("PNG")

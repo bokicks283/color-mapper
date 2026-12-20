@@ -97,6 +97,10 @@ IMAGE_FORMATS: dict[str, tuple[str, str]] = {
 # Settings
 # ---------------------------------------------------------------------------
 
+# What the image's alpha channel can mean (see Settings.alpha_mode).
+ALPHA_MODES = ("transparency", "data", "ignore")
+
+
 @dataclass
 class Settings:
     """User-tunable options.
@@ -109,8 +113,11 @@ class Settings:
         alpha_threshold: Pixels with alpha *below* this (0-255) are treated as
             transparent: ignored when grouping, and their alpha is kept in the
             output. 0 means every pixel counts.
-        ignore_alpha: If True, alpha is ignored completely: every pixel counts
-            and the output mask is fully opaque (alpha 255 everywhere).
+        alpha_mode: What the image's alpha means, one of :data:`ALPHA_MODES`.
+            "transparency": how see-through a pixel is. "data": something else
+            (roughness, a height map...); every pixel counts, and the alpha is
+            written to the mask exactly as it is. "ignore": every pixel counts
+            and the mask is fully opaque.
         seed: Random seed for k-means, so the same image always gives the
             same suggestion.
         detail_balance: How auto-grouping trades detail for color accuracy
@@ -128,7 +135,7 @@ class Settings:
     """
     k: int = 8
     alpha_threshold: int = 8
-    ignore_alpha: bool = False
+    alpha_mode: str = "transparency"
     seed: int = 0
     detail_balance: float = 1.0
     image_format: str = "png"
@@ -136,9 +143,38 @@ class Settings:
     alpha_contrast: int = 0
     alpha_invert: bool = False
 
+    @classmethod
+    def from_dict(cls, data: dict) -> "Settings":
+        """Settings from a project file. Unknown names are skipped, missing
+        ones get their default. Before version 0.3.0 the alpha mode was a
+        yes/no setting called ``ignore_alpha``."""
+        known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        if data.get("ignore_alpha"):
+            known.setdefault("alpha_mode", "ignore")
+        return cls(**known)
+
+    def to_dict(self) -> dict:
+        """For JSON files. Includes the old ``ignore_alpha`` for scripts (and
+        older versions of this app) that know only that."""
+        return {**asdict(self), "ignore_alpha": self.alpha_mode == "ignore"}
+
     @property
     def alpha_edited(self) -> bool:
-        return (self.alpha_strength, self.alpha_contrast, self.alpha_invert) != (100, 0, False)
+        """Is the alpha changed by the edits? (They're for transparency only.)"""
+        return self.alpha_mode == "transparency" and \
+            (self.alpha_strength, self.alpha_contrast, self.alpha_invert) != (100, 0, False)
+
+    def mask_alpha(self) -> np.ndarray:
+        """256-entry table: alpha in the image -> alpha in the exported mask."""
+        if self.alpha_mode == "ignore":
+            return np.full(256, 255, dtype=np.uint8)
+        return self.alpha_table() if self.alpha_edited else np.arange(256, dtype=np.uint8)
+
+    def view_alpha(self) -> np.ndarray:
+        """256-entry table: alpha in the image -> how solid the pixel looks."""
+        if self.alpha_mode == "transparency":
+            return self.mask_alpha()
+        return np.full(256, 255, dtype=np.uint8)
 
     def alpha_table(self) -> np.ndarray:
         """The alpha edits as a 256-entry lookup table: old value -> new value.
@@ -171,11 +207,14 @@ class Settings:
         if self.image_format not in IMAGE_FORMATS:
             raise ValueError(f"image_format must be one of {', '.join(IMAGE_FORMATS)}, "
                              f"got {self.image_format!r}")
+        if self.alpha_mode not in ALPHA_MODES:
+            raise ValueError(f"alpha_mode must be one of {', '.join(ALPHA_MODES)}, "
+                             f"got {self.alpha_mode!r}")
 
 
 def _alpha_settings(s: Settings) -> tuple:
     """The settings that decide which pixels count."""
-    return (s.alpha_threshold, s.ignore_alpha, s.alpha_strength, s.alpha_contrast, s.alpha_invert)
+    return (s.alpha_threshold, s.alpha_mode, s.alpha_strength, s.alpha_contrast, s.alpha_invert)
 
 
 # ---------------------------------------------------------------------------
@@ -540,6 +579,24 @@ def _is_opaque(image: Image.Image) -> bool:
     return bool(np.asarray(image.getchannel("A")).min() == 255)
 
 
+def fade_table(opacity: list[int] | np.ndarray) -> np.ndarray:
+    """Table ``[group, alpha]`` -> alpha multiplied by the group's opacity."""
+    return np.round(np.outer(opacity, np.arange(256)) / 255).astype(np.uint8)
+
+
+def bad_file_name(name: str) -> str:
+    """Why Windows wouldn't accept ``name`` for a file, or "" if it would."""
+    bad = sorted({c for c in name if c in '<>:"/\\|?*' or ord(c) < 32})
+    if bad:
+        shown = " ".join(c for c in bad if ord(c) >= 32) or "control characters"
+        return f"A file name can't contain {shown}"
+    # Names of old devices. "con.png" doesn't work either, so only the first part counts.
+    devices = {"CON", "PRN", "AUX", "NUL", *(f"{d}{i}" for d in ("COM", "LPT") for i in range(1, 10))}
+    if name.split(".")[0].strip().upper() in devices:
+        return f"Windows doesn't allow files called {name}."
+    return ""
+
+
 def _check_format_can_store(image: Image.Image, fmt: str) -> None:
     """Raise ValueError if ``fmt`` would silently lose part of ``image``.
 
@@ -547,8 +604,8 @@ def _check_format_can_store(image: Image.Image, fmt: str) -> None:
     pixels would quietly turn them opaque.
     """
     if fmt == "bmp" and not _is_opaque(image):
-        raise ValueError("BMP can't store transparency. Use PNG, TGA or TIFF, "
-                         "or turn on Ignore Alpha.")
+        raise ValueError("BMP can't store transparency or other alpha data. Use PNG, TGA "
+                         "or TIFF, or set the alpha mode to Ignore.")
 
 
 def save_image(image: Image.Image, path: str | Path, fmt: str, tga_rle: bool = False) -> None:
@@ -595,6 +652,8 @@ class Snapshot:
     labels: np.ndarray
     group_slot: list[str]
     output_colors: list[palette.RGB | None]
+    output_alpha: list[int]
+    order: list[int]
     settings: Settings
 
 
@@ -638,6 +697,11 @@ class ColorMaskProject:
         # The color the user picked for each group, or None to use the
         # average of its original colors. Always as long as group_slot.
         self.output_colors: list[palette.RGB | None] = []
+        # How solid each group's output color is: 255 = fully.
+        self.output_alpha: list[int] = []
+        # The groups in the order the user wants to see them. Only for
+        # display: nothing that's exported depends on it.
+        self.order: list[int] = []
         self._alpha_hist: np.ndarray | None = None
         self._update_counts()
 
@@ -669,7 +733,7 @@ class ColorMaskProject:
 
         Called at load and whenever alpha settings change.
         """
-        if self.settings.ignore_alpha:
+        if self.settings.alpha_mode != "transparency":
             counted = np.ones(self.inverse.shape, dtype=bool)
         else:
             counted = self.alpha_channel().ravel() >= self.settings.alpha_threshold
@@ -687,15 +751,60 @@ class ColorMaskProject:
         self._pairs_cache: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
         # the big-image pre-reduce: (seed, labels)
         self._pre_reduce: tuple[int, np.ndarray] | None = None
+        # the result of color_alpha
+        self._color_alpha: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
 
     def alpha_channel(self) -> np.ndarray:
-        """(H, W) uint8 alpha as it will be exported: opaque if alpha is
-        ignored, else the image's alpha with the alpha edits applied. The
-        original in ``self.rgba`` is never changed."""
-        if self.settings.ignore_alpha:
-            return np.full((self.height, self.width), 255, dtype=np.uint8)
-        alpha = self.rgba[..., 3]
-        return self.settings.alpha_table()[alpha] if self.settings.alpha_edited else alpha
+        """(H, W) uint8 alpha as it's written to the mask (see
+        :meth:`Settings.mask_alpha`). The original in ``self.rgba`` is never
+        changed."""
+        alpha, s = self.rgba[..., 3], self.settings
+        return s.mask_alpha()[alpha] if s.alpha_edited or s.alpha_mode == "ignore" else alpha
+
+    @property
+    def is_see_through(self) -> bool:
+        """Does any pixel look (partly) transparent?"""
+        return bool(self.alpha_hist[self.settings.view_alpha() < 255].any())
+
+    @property
+    def color_alpha_is_quick(self) -> bool:
+        """Will :meth:`color_alpha` answer without a noticeable wait?"""
+        return (self._color_alpha is not None or not self.is_see_through
+                or self.width * self.height <= 2_000_000)
+
+    def color_alpha(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """For every color: the average, lowest and highest alpha (0-255, with
+        the alpha edits) of the pixels that use it.
+
+        One color can appear with many different alphas. Pixels below the
+        cutoff are left out, unless the color only has such pixels: textures
+        often fill their empty areas with a color, which would otherwise pull
+        that color's average down.
+        """
+        if self._color_alpha is None:
+            n, table = len(self.colors), self.settings.view_alpha()
+            mean = np.full(n, 255.0)
+            low, high = np.full(n, 255, dtype=np.uint8), np.full(n, 255, dtype=np.uint8)
+            if self.is_see_through:
+                shown = table[self.rgba[..., 3]].ravel()
+                for pixels, colors in ((self.counted_mask, self.counts > 0),
+                                       (~self.counted_mask, self.counts == 0)):
+                    idx, a = self.inverse[pixels], shown[pixels]
+                    total = np.bincount(idx, weights=a, minlength=n)
+                    count = np.maximum(1, np.bincount(idx, minlength=n))
+                    least, most = np.full(n, 255, dtype=np.uint8), np.zeros(n, dtype=np.uint8)
+                    np.minimum.at(least, idx, a)     # (least[idx] = min(...), also for repeats)
+                    np.maximum.at(most, idx, a)
+                    mean[colors] = (total / count)[colors]
+                    low[colors], high[colors] = least[colors], most[colors]
+            self._color_alpha = (mean, low, high)
+        return self._color_alpha
+
+    def alpha_of(self, idx: np.ndarray) -> tuple[int, int, int]:
+        """Average, lowest and highest alpha (0-255) of some colors together."""
+        mean, low, high = self.color_alpha()
+        average = np.average(mean[idx], weights=np.maximum(1, self.counts[idx]))
+        return round(float(average)), int(low[idx].min()), int(high[idx].max())
 
     @property
     def alpha_hist(self) -> np.ndarray:
@@ -810,11 +919,11 @@ class ColorMaskProject:
         return touch
 
     def set_alpha_options(self, alpha_threshold: int | None = None,
-                          ignore_alpha: bool | None = None, strength: int | None = None,
+                          mode: str | None = None, strength: int | None = None,
                           contrast: int | None = None, invert: bool | None = None) -> None:
         """Change the alpha policy or the alpha edits (``None`` = keep).
         Groups are kept; coverage numbers update."""
-        changes = {"alpha_threshold": alpha_threshold, "ignore_alpha": ignore_alpha,
+        changes = {"alpha_threshold": alpha_threshold, "alpha_mode": mode,
                    "alpha_strength": strength, "alpha_contrast": contrast, "alpha_invert": invert}
         # `replace` makes a changed copy, so a bad value leaves the settings as they were.
         new = replace(self.settings, **{k: v for k, v in changes.items() if v is not None})
@@ -857,6 +966,8 @@ class ColorMaskProject:
         self.labels[idx] = sub              # keep the exact grouping for active colors
         self.group_slot = assign_slots(np.array([self._rep_lab(i) for i in range(g)]))
         self.output_colors = [None] * g      # new groups: picked colors no longer apply
+        self.output_alpha = [255] * g
+        self.order = list(range(g))
 
     def _detail_aware_labels(self, idx: np.ndarray) -> np.ndarray:
         """Group the colors ``idx`` (indices into ``self.colors``) with
@@ -997,6 +1108,7 @@ class ColorMaskProject:
         if other.counted_mask is self.counted_mask:
             self._fidelity_base = other._fidelity_base
             self._pairs_cache = other._pairs_cache
+            self._color_alpha = other._color_alpha
 
     def fidelity_text(self) -> str:
         """:meth:`fidelity_report` as one short line (ASCII only, so it prints
@@ -1046,8 +1158,24 @@ class ColorMaskProject:
         picked, or else :meth:`representative_rgb`."""
         return self.output_colors[g] or self.representative_rgb(g)
 
+    def output_rgba(self, g: int) -> palette.RGBA:
+        """:meth:`output_rgb` plus how solid the color is (255 = fully)."""
+        return (*self.output_rgb(g), self.output_alpha[g])
+
     def is_color_edited(self, g: int) -> bool:
         return self.output_colors[g] is not None
+
+    def is_output_edited(self, g: int) -> bool:
+        """Did the user change the group's color or its opacity?"""
+        return self.is_color_edited(g) or self.output_alpha[g] != 255
+
+    def reset_output(self, g: int) -> None:
+        """Back to the original color, fully solid."""
+        self.output_colors[g], self.output_alpha[g] = None, 255
+
+    def set_output_alpha(self, g: int, alpha: int) -> None:
+        """Set how solid the output color of group ``g`` is, 0-255."""
+        self.output_alpha[g] = max(0, min(255, int(alpha)))
 
     def set_output_color(self, g: int, rgb: palette.RGB | None) -> None:
         """Pick the output color of group ``g`` (``None`` = back to the original)."""
@@ -1073,6 +1201,12 @@ class ColorMaskProject:
         return [self.group_info(g) for g in range(self.num_groups)]
 
     # -- manual edits -------------------------------------------------------
+
+    def move_group(self, g: int, place: int) -> None:
+        """Show group ``g`` at position ``place`` (0 = first). This changes
+        only :attr:`order`, so nothing that's exported."""
+        self.order.remove(g)
+        self.order.insert(max(0, place), g)
 
     def set_slot(self, g: int, slot: str) -> None:
         """Move group ``g`` to ``slot``. If another group had it, they swap."""
@@ -1133,6 +1267,7 @@ class ColorMaskProject:
         new = self.num_groups
         self.labels[members[sub == 1]] = new   # label 1 = the smaller half
         self._add_group(new)
+        self.move_group(new, self.order.index(g) + 1)      # right below the one it came from
         return new
 
     def _add_group(self, g: int) -> None:
@@ -1143,6 +1278,8 @@ class ColorMaskProject:
         best = int(np.argmin(_sq_dists(self._rep_lab(g)[None, :], corner_lab)[0]))
         self.group_slot.append(free[best])
         self.output_colors.append(None)
+        self.output_alpha.append(255)
+        self.order.append(g)
 
     def new_group_from_colors(self, color_indices) -> int:
         """Pull the given colors out into a brand-new group; return its index.
@@ -1175,13 +1312,14 @@ class ColorMaskProject:
     def snapshot(self) -> Snapshot:
         """A copy of the editable state, for the GUI's undo stack."""
         return Snapshot(self.labels.copy(), list(self.group_slot), list(self.output_colors),
-                        replace(self.settings))
+                        list(self.output_alpha), list(self.order), replace(self.settings))
 
     def restore(self, snap: Snapshot) -> None:
         """Go back to a :meth:`snapshot`. The export file type isn't an edit
         of the image, so it stays as it is now."""
         self.labels, self.group_slot = snap.labels.copy(), list(snap.group_slot)
-        self.output_colors = list(snap.output_colors)
+        self.output_colors, self.output_alpha = list(snap.output_colors), list(snap.output_alpha)
+        self.order = list(snap.order)
         old, new = self.settings, replace(snap.settings, image_format=self.settings.image_format)
         self.settings = new
         if _alpha_settings(old) != _alpha_settings(new):
@@ -1191,6 +1329,8 @@ class ColorMaskProject:
         """Delete an (already empty) group and shift higher group numbers down."""
         self.group_slot.pop(g)
         self.output_colors.pop(g)
+        self.output_alpha.pop(g)
+        self.order = [other - (other > g) for other in self.order if other != g]
         self.labels[self.labels > g] -= 1
 
     def group_at_pixel(self, x: int, y: int) -> int:
@@ -1269,30 +1409,40 @@ class ColorMaskProject:
 
     # -- rendering ----------------------------------------------------------
 
-    def _render(self, lut_rgb: np.ndarray) -> Image.Image:
+    def _render(self, lut_rgb: np.ndarray, alpha_table: np.ndarray,
+                opacity: list[int] | None = None) -> Image.Image:
         """Build an image by looking up each pixel's group in ``lut_rgb``.
 
         ``lut_rgb[self.labels]`` gives a color per *unique color*; indexing
         that with ``self.inverse`` expands it to every *pixel*. Two lookups
         and a reshape replace a loop over millions of pixels.
+
+        The alpha is the image's own, looked up in ``alpha_table``. With
+        ``opacity`` (0-255 per group) it's also multiplied by its group's.
         """
         per_color = lut_rgb[self.labels]
         out = np.empty((self.height, self.width, 4), dtype=np.uint8)
         # Fill the output in place (no full-size temporaries to glue together).
         out[..., :3] = per_color[self.inverse].reshape(self.height, self.width, 3)
-        out[..., 3] = self.alpha_channel()
+        out[..., 3] = alpha_table[self.rgba[..., 3]]
+        if opacity is not None and min(opacity, default=255) < 255:
+            out[..., 3] = fade_table(opacity)[self.labels[self.inverse].reshape(self.height, self.width),
+                                              out[..., 3]]
         return Image.fromarray(out, "RGBA")
 
-    def render_mask(self) -> Image.Image:
-        """The 8-color mask: every pixel is exactly one RGBCMYWK corner color."""
+    def render_mask(self, with_opacity: bool = False) -> Image.Image:
+        """The 8-color mask: every pixel is exactly one RGBCMYWK corner color.
+        ``with_opacity`` also writes the groups' opacity into its alpha (only
+        if the alpha means transparency: other data must stay as it is)."""
         lut = np.array([palette.SLOT_RGB[s] for s in self.group_slot], dtype=np.uint8)
-        return self._render(lut)
+        fade = with_opacity and self.settings.alpha_mode == "transparency"
+        return self._render(lut, self.settings.mask_alpha(), self.output_alpha if fade else None)
 
     def render_reconstruction(self) -> Image.Image:
         """Preview of the result in Unreal: the mask recolored with each group's
         output color, i.e. what you get after pasting the hex values."""
         lut = np.array([self.output_rgb(g) for g in range(self.num_groups)], dtype=np.uint8)
-        return self._render(lut)
+        return self._render(lut, self.settings.view_alpha(), self.output_alpha)
 
     # -- export -------------------------------------------------------------
 
@@ -1323,6 +1473,7 @@ class ColorMaskProject:
                     "hex": palette.rgb_to_hex(rgb),
                     "original_hex": palette.rgb_to_hex(info.rep_rgb),
                     "edited": self.is_color_edited(by_slot[key]),
+                    "alpha": self.output_alpha[by_slot[key]],
                     "srgb": list(rgb),
                     "linear": [round(float(v), 6) for v in lin],
                     "pixels": info.pixel_count,
@@ -1339,7 +1490,7 @@ class ColorMaskProject:
             "source": self.source_path.name if self.source_path else None,
             "size": [self.width, self.height],
             "mask_file": mask_file,
-            "settings": asdict(self.settings),
+            "settings": self.settings.to_dict(),
             "fidelity": self.fidelity_report() if self.group_slot else None,
             "slots": slots,
         }
@@ -1360,8 +1511,11 @@ class ColorMaskProject:
             if not s["used"]:
                 lines.append(f"{s['parameter']:<13} (unused)")
                 continue
-            lines.append(f"{s['parameter']:<13} #{s['hex']}   coverage {s['coverage_percent']:6.2f}%   "
-                         f"linear ({s['linear'][0]:.4f}, {s['linear'][1]:.4f}, {s['linear'][2]:.4f})"
+            solid = s["alpha"] == 255
+            code = palette.color_code(palette.hex_to_rgb(s["hex"]), s["alpha"], "#hex")
+            lines.append(f"{s['parameter']:<13} {code}   coverage {s['coverage_percent']:6.2f}%   "
+                         f"linear ({s['linear'][0]:.4f}, {s['linear'][1]:.4f}, {s['linear'][2]:.4f}"
+                         + (")" if solid else f", alpha {s['alpha'] / 255:.4f})")
                          + (f"   (edited, original #{s['original_hex']})" if s["edited"] else ""))
             members = s["original_colors"]
             shown = ", ".join("#" + m["hex"] for m in members[:max_members])
@@ -1373,7 +1527,8 @@ class ColorMaskProject:
                save_project: bool = True, save_reconstruction: bool = False,
                image_format: str | None = None, tga_rle: bool = False,
                save_mask: bool = True, save_text: bool = True,
-               save_json: bool = True) -> dict[str, Path]:
+               save_json: bool = True, names: dict[str, str] | None = None,
+               opacity_in_mask: bool = False) -> dict[str, Path]:
         """Write the chosen output files and return their paths.
 
         Files: ``<stem>_mask.<ext>``, ``<stem>_colors.json``, ``<stem>_colors.txt``,
@@ -1392,9 +1547,14 @@ class ColorMaskProject:
                 still lossless). Off by default: uncompressed TGA is the most
                 widely supported.
 
+            names: Other file names, without their ending, by the same keys.
+                Files that aren't in it keep their normal name.
+            opacity_in_mask: See :meth:`render_mask`.
+
         Raises:
-            ValueError: unknown format, or BMP with transparency (see
-                :func:`save_image`). Nothing is written in that case.
+            ValueError: unknown format, BMP with transparency (see
+                :func:`save_image`), or a name that can't be used (see
+                :meth:`export_paths`). Nothing is written in that case.
         """
         if image_format is not None:
             fmt = image_format.lower()
@@ -1403,37 +1563,70 @@ class ColorMaskProject:
                                  f"got {image_format!r}")
             self.settings.image_format = fmt
         fmt = self.settings.image_format
-        ext = IMAGE_FORMATS[fmt][0]
-        # Both images have the same alpha, so checking the first is enough to
-        # fail before anything is written.
-        image = self.render_mask() if save_mask else \
-            self.render_reconstruction() if save_reconstruction else None
-        if image is not None:
-            _check_format_can_store(image, fmt)
+        files = {k for k, on in (("mask", save_mask), ("colors_json", save_json),
+                                 ("colors_txt", save_text), ("reconstruction", save_reconstruction),
+                                 ("project", save_project)) if on}
+        every = self.export_paths(out_dir, fmt, names, stem, files)
+        paths = {k: path for k, path in every.items() if k in files}
+        mask_file = every["mask"].name       # (the reports name it even if it isn't written now)
+        # Fail before anything is written. Only BMP can fail, so only then both
+        # images are drawn up front.
+        if fmt == "bmp":
+            if save_mask:
+                _check_format_can_store(self.render_mask(opacity_in_mask), fmt)
+            if save_reconstruction:
+                _check_format_can_store(self.render_reconstruction(), fmt)
 
-        out = Path(out_dir)
-        out.mkdir(parents=True, exist_ok=True)
-        stem = stem or (self.source_path.stem if self.source_path else "image")
-        paths: dict[str, Path] = {}
-        name = f"{stem}_mask{ext}"
-        if image is not None and save_mask:
-            paths["mask"] = out / name
-            save_image(image, paths["mask"], fmt, tga_rle=tga_rle)
-            image = None                     # free the memory before the next one
+        Path(out_dir).mkdir(parents=True, exist_ok=True)
+        if save_mask:
+            save_image(self.render_mask(opacity_in_mask), paths["mask"], fmt, tga_rle=tga_rle)
         if save_json:
-            paths["colors_json"] = out / f"{stem}_colors.json"
-            paths["colors_json"].write_text(json.dumps(self.colors_report(name), indent=2),
+            paths["colors_json"].write_text(json.dumps(self.colors_report(mask_file), indent=2),
                                             encoding="utf-8")
         if save_text:
-            paths["colors_txt"] = out / f"{stem}_colors.txt"
-            paths["colors_txt"].write_text(self.colors_text(mask_file=name), encoding="utf-8")
+            paths["colors_txt"].write_text(self.colors_text(mask_file=mask_file), encoding="utf-8")
         if save_reconstruction:
-            paths["reconstruction"] = out / f"{stem}_reconstruction{ext}"
-            save_image(image or self.render_reconstruction(), paths["reconstruction"], fmt,
-                       tga_rle=tga_rle)
+            save_image(self.render_reconstruction(), paths["reconstruction"], fmt, tga_rle=tga_rle)
         if save_project:
-            paths["project"] = out / f"{stem}{PROJECT_SUFFIX}"
             self.save_project(paths["project"])
+        return paths
+
+    def default_names(self, stem: str | None = None) -> dict[str, str]:
+        """What exported files are called unless told otherwise, without their endings."""
+        stem = stem or (self.source_path.stem if self.source_path else "image")
+        return {"mask": f"{stem}_mask", "colors_json": f"{stem}_colors",
+                "colors_txt": f"{stem}_colors", "reconstruction": f"{stem}_reconstruction",
+                "project": stem}
+
+    def export_paths(self, out_dir: str | Path, image_format: str,
+                     names: dict[str, str] | None = None, stem: str | None = None,
+                     files: set[str] | None = None) -> dict[str, Path]:
+        """Where :meth:`export` writes each kind of file.
+
+        Raises:
+            ValueError: one of ``files`` (default: all) has a name that's empty
+                or not allowed, two have the same, or one would overwrite the
+                texture itself.
+        """
+        ext = IMAGE_FORMATS[image_format][0]
+        endings = {"mask": ext, "colors_json": ".json", "colors_txt": ".txt",
+                   "reconstruction": ext, "project": PROJECT_SUFFIX}
+        chosen = {**self.default_names(stem), **(names or {})}
+        paths = {k: Path(out_dir) / (chosen[k].strip() + end) for k, end in endings.items()}
+        source = self.source_path.resolve() if self.source_path else None
+        taken: set[str] = set()
+        for key in (k for k in paths if files is None or k in files):
+            name = chosen[key].strip()
+            if not name:
+                raise ValueError("Every file needs a name.")
+            if problem := bad_file_name(name):
+                raise ValueError(problem)
+            path = paths[key]
+            if path.name.lower() in taken:       # (Windows ignores upper and lower case)
+                raise ValueError(f"Two files are called {path.name}.")
+            taken.add(path.name.lower())
+            if source is not None and str(path.resolve()).lower() == str(source).lower():
+                raise ValueError(f"{path.name} is your original texture. Choose another name.")
         return paths
 
     # -- project files (save / re-apply manual edits) -----------------------
@@ -1444,12 +1637,14 @@ class ColorMaskProject:
             "tool": "colormask-mapper",
             "version": __version__,
             "source": str(self.source_path) if self.source_path else None,
-            "settings": asdict(self.settings),
+            "settings": self.settings.to_dict(),
             "groups": [
                 {"slot": slot,
                  # The color picked by the user (null = not edited), and the original.
                  "output_hex": palette.rgb_to_hex(self.output_rgb(g)) if self.is_color_edited(g) else None,
                  "original_hex": palette.rgb_to_hex(self.representative_rgb(g)),
+                 "output_alpha": self.output_alpha[g],
+                 "position": self.order.index(g),      # where the editor shows it
                  "colors": [palette.rgb_to_hex(self.colors[i]) for i in self.group_members(g)]}
                 for g, slot in enumerate(self.group_slot)
             ],
@@ -1476,8 +1671,7 @@ class ColorMaskProject:
         project: dict = data if isinstance(data, dict) else \
             json.loads(Path(data).read_text(encoding="utf-8"))
         if apply_settings and "settings" in project:
-            known = {f for f in Settings.__dataclass_fields__}
-            self.settings = Settings(**{k: v for k, v in project["settings"].items() if k in known})
+            self.settings = Settings.from_dict(project["settings"])
             self.settings.validate()
             self._update_counts()
 
@@ -1514,4 +1708,7 @@ class ColorMaskProject:
         # (older project files have no "output_hex")
         picked = [grp.get("output_hex") for grp in groups]
         self.output_colors = [palette.hex_to_rgb(h) if (h := picked[old]) else None for old in used]
+        # (nor these two)
+        self.output_alpha = [max(0, min(255, int(groups[old].get("output_alpha", 255)))) for old in used]
+        self.order = sorted(range(len(used)), key=lambda g: groups[used[g]].get("position", g))
         return int(len(missing))

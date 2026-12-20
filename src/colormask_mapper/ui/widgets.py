@@ -26,7 +26,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import (QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt,
                             Signal)
-from PySide6.QtGui import (QColor, QEnterEvent, QFont, QIcon, QMouseEvent, QPainter, QPaintEvent,
+from PySide6.QtGui import (QColor, QEnterEvent, QFont, QFontMetrics, QIcon, QMouseEvent, QPainter, QPaintEvent,
                            QPainterPath, QPen, QPixmap, QResizeEvent)
 from PySide6.QtWidgets import (QAbstractScrollArea, QCheckBox, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
                                QLayout, QLayoutItem, QMenu, QPushButton, QScrollArea, QSizePolicy,
@@ -58,6 +58,51 @@ def pill(text: str, checkable: bool = False, tooltip: str = "", kind: str = "dar
     if tooltip:
         b.setToolTip(tooltip)
     return b
+
+
+def set_available(widget: QWidget, on: bool, why: str = "") -> None:
+    """Turn a control on or off. While it's off, its tooltip also says why."""
+    base = widget.property("tip")
+    if base is None:                             # the first time: remember the real tooltip
+        base = widget.toolTip()
+        widget.setProperty("tip", base)
+    widget.setEnabled(on)
+    widget.setToolTip(base if on or not why else f"{base}\n({why})")
+
+
+def alpha_text(average: int, low: int, high: int) -> str:
+    """``Alpha 40% (12 to 100%)``, or "" for something solid."""
+    if low == 255:
+        return ""
+    a, lo, hi = (f"{v / 255:.0%}" for v in (average, low, high))
+    return f"Alpha {a}" if lo == hi else f"Alpha {a} ({lo[:-1]} to {hi})"
+
+
+def paint_checks(p: QPainter, shape: QPainterPath, cell: float) -> None:
+    """Fill ``shape`` with a light checkerboard, the sign for "see-through"."""
+    p.fillPath(shape, QColor("#f2f2f2"))
+    box, dark = shape.boundingRect(), QPainterPath()
+    for row in range(int(box.height() / cell) + 1):
+        for col in range(row % 2, int(box.width() / cell) + 1, 2):
+            dark.addRect(QRectF(box.x() + col * cell, box.y() + row * cell, cell, cell))
+    p.fillPath(shape.intersected(dark), QColor("#9a9a9a"))
+
+
+def paint_swatch(p: QPainter, shape: QPainterPath, color: QColor, alpha: int = 255,
+                 see_through: QRectF | None = None) -> None:
+    """Fill ``shape`` with a color. If it isn't solid, one part (the right
+    half, or the area ``see_through``) shows it over a checkerboard."""
+    p.fillPath(shape, color)
+    if alpha >= 255:
+        return
+    box = shape.boundingRect()
+    part = QPainterPath()
+    part.addRect(see_through or QRectF(box.center().x(), box.y(), box.width() / 2, box.height()))
+    part = shape.intersected(part)
+    paint_checks(p, part, max(3.0, min(box.width(), box.height()) / 8))
+    faded = QColor(color)
+    faded.setAlpha(alpha)
+    p.fillPath(part, faded)
 
 
 def chevron_icon(size: int, circle: str, arrow: str, gap: int = 0) -> QIcon:
@@ -96,6 +141,7 @@ class FlowLayout(QLayout):
     def __init__(self, parent: QWidget | None = None, spacing: int = 8):
         super().__init__(parent)
         self._items: list[QLayoutItem] = []
+        self.line_gap: int | None = None         # between lines (None = like the spacing)
         self.setSpacing(spacing)
         self.setContentsMargins(0, 0, 0, 0)
 
@@ -125,7 +171,15 @@ class FlowLayout(QLayout):
         self._arrange(rect, move=True)
 
     def sizeHint(self) -> QSize:
-        return self.minimumSize()
+        """Everything on one line."""
+        hints = [i.sizeHint() for i in self._items if not self._is_hidden(i)]
+        return QSize(sum(h.width() for h in hints) + self.spacing() * max(0, len(hints) - 1),
+                     max((h.height() for h in hints), default=0))
+
+    @staticmethod
+    def _is_hidden(item: QLayoutItem) -> bool:
+        widget = item.widget()
+        return widget is not None and widget.isHidden()
 
     def minimumSize(self) -> QSize:
         size = QSize()
@@ -136,13 +190,17 @@ class FlowLayout(QLayout):
     def _arrange(self, rect: QRect, move: bool) -> int:
         """Place the items (if ``move``); return the height they need."""
         x, y, line_h, gap = rect.x(), rect.y(), 0, self.spacing()
+        line_gap = gap if self.line_gap is None else self.line_gap
         for item in self._items:
-            widget = item.widget()
-            if widget is not None and widget.isHidden():
+            if self._is_hidden(item):
                 continue
             hint = item.sizeHint()
+            if hint.width() > rect.width():      # too wide for any line: it must shrink or wrap
+                hint.setWidth(rect.width())
+                if item.hasHeightForWidth():
+                    hint.setHeight(item.heightForWidth(rect.width()))
             if x + hint.width() > rect.right() + 1 and line_h > 0:
-                x, y, line_h = rect.x(), y + line_h + gap, 0      # wrap
+                x, y, line_h = rect.x(), y + line_h + line_gap, 0      # wrap
             if move:
                 item.setGeometry(QRect(QPoint(x, y), hint))
             x += hint.width() + gap
@@ -262,12 +320,20 @@ class PillSelect(QPushButton):
 
     Replaces ``QComboBox``, whose button and list can't both be fully
     rounded. It has the same basic methods, so it's used the same way.
+
+    ``prefix`` is shown before the current choice ("Alpha: Data"). ``tips``
+    are tooltips for single entries, ``icons`` their pictures.
     """
 
     currentTextChanged = Signal(str)
 
-    def __init__(self, items: list[str], current: str = "", parent: QWidget | None = None):
+    def __init__(self, items: list[str], current: str = "", parent: QWidget | None = None,
+                 tooltip: str = "", prefix: str = "", tips: dict[str, str] | None = None):
         super().__init__(parent)
+        self.setToolTip(tooltip)
+        self.setAutoDefault(False)               # Enter belongs to the window's OK button
+        self._prefix, self._tips = prefix, tips or {}
+        self._icons: dict[str, QIcon] = {}
         self.setProperty("pill", "dark")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)    # arrow after the text
@@ -278,6 +344,17 @@ class PillSelect(QPushButton):
 
     def items(self) -> list[str]:
         return list(self._items)
+
+    def set_items(self, items: list[str], current: str,
+                  icons: dict[str, QIcon] | None = None) -> None:
+        """Replace the choices, without a signal."""
+        self._items, self._current, self._icons = list(items), current, icons or {}
+        self.refresh()
+
+    def show_text(self, text: str) -> None:
+        """Like ``setCurrentText``, but without a signal."""
+        self._current = text
+        self.refresh()
 
     def currentText(self) -> str:
         return self._current
@@ -294,7 +371,7 @@ class PillSelect(QPushButton):
     def refresh(self) -> None:
         """Show the current choice, in the current theme's colors."""
         pal, m = theme.current()
-        self.setText(self._current)
+        self.setText(self._prefix + self._current)
         self.setIcon(chevron_icon(m.px(14), pal.button_text, pal.button, gap=m.px(7)))
         self.setIconSize(QSize(m.px(14) + m.px(7), m.px(14)))
 
@@ -302,10 +379,15 @@ class PillSelect(QPushButton):
         menu = RoundMenu(self)
         menu.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         menu.setMinimumWidth(self.width())
+        menu.setToolTipsVisible(bool(self._tips))
         for text in self._items:
-            act = menu.addAction(text)
-            act.setCheckable(True)
-            act.setChecked(text == self._current)
+            if text in self._icons:              # (an icon takes the place of the check mark)
+                act = menu.addAction(self._icons[text], text)
+            else:
+                act = menu.addAction(text)
+                act.setCheckable(True)
+                act.setChecked(text == self._current)
+            act.setToolTip(self._tips.get(text, text))
             act.triggered.connect(lambda _c=False, t=text: self.setCurrentText(t))
         menu.show_below(self)
 
@@ -493,6 +575,7 @@ class ColorDot(QWidget):
         self._text_color = QColor(text_color)
         self._font_family = font_family
         self._outline: QColor | None = None
+        self._alpha = 255
         self.clip: Callable[[], QPainterPath] | None = None   # set by SwatchTray
         self.setFixedSize(size, size)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -503,6 +586,15 @@ class ColorDot(QWidget):
 
     def color(self) -> QColor:
         return QColor(self._color)
+
+    def set_alpha(self, alpha: int) -> None:
+        """How solid the color is; below 255 half of the dot shows checks."""
+        if alpha != self._alpha:
+            self._alpha = alpha
+            self.update()
+
+    def alpha(self) -> int:
+        return self._alpha
 
     def set_outline(self, color: str | None) -> None:
         self._outline = QColor(color) if color else None
@@ -523,18 +615,17 @@ class ColorDot(QWidget):
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         if self._outline is not None:
             r.adjust(0.5, 0.5, -0.5, -0.5)
-            p.setPen(QPen(self._outline, 3))
-        else:
-            p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(self._color)
-        if self.clip is None:
-            p.drawEllipse(r)
-        else:
+        circle = QPainterPath()
+        circle.addEllipse(r)
+        if self.clip is not None:
             # Draw only the part inside the tray's rounded shape. Intersecting
             # the two shapes keeps smooth edges; QPainter's own clipping doesn't.
-            circle = QPainterPath()
-            circle.addEllipse(r)
-            p.drawPath(circle.intersected(self.clip()))
+            circle = circle.intersected(self.clip())
+        paint_swatch(p, circle, self._color, self._alpha)
+        if self._outline is not None:
+            p.setPen(QPen(self._outline, 3))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(circle)
         if self._text:
             paint_letter(p, QRectF(self.rect()).adjusted(1, 1, -1, -1), self._text,
                          self._text_color, self._font_family)
@@ -577,7 +668,7 @@ class SwatchPreview(QWidget):
         super().__init__(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self._color = QColor("#000000")
+        self._color, self._alpha = QColor("#000000"), 255
         self._lines: list[str] = []
         self.apply_theme(metrics, card_color, text_color)
 
@@ -587,10 +678,19 @@ class SwatchPreview(QWidget):
         self._text = QColor(text_color)
         self.setFixedSize(metrics.px(120), metrics.px(150))
 
-    def show_for(self, anchor: QWidget, color: QColor, lines: list[str]) -> None:
+    def _font(self) -> QFont:
+        f = QFont(FONT_UI)
+        f.setBold(True)
+        f.setPixelSize(self._m.pt(12))
+        return f
+
+    def show_for(self, anchor: QWidget, color: QColor, lines: list[str], alpha: int = 255) -> None:
         """Show above (or below, near the screen top) the ``anchor`` widget."""
-        self._color = QColor(color)
+        self._color, self._alpha = QColor(color), alpha
         self._lines = lines
+        m, fm = self._m, QFontMetrics(self._font())
+        self.setFixedSize(max([m.px(120)] + [fm.horizontalAdvance(t) + m.px(24) for t in lines]),
+                          m.px(116) + max(m.px(17), fm.height()) * len(lines))
         top_left = anchor.mapToGlobal(QPoint(0, 0))
         x = top_left.x() + anchor.width() // 2 - self.width() // 2
         y = top_left.y() - self.height() - self._m.px(6)
@@ -611,12 +711,10 @@ class SwatchPreview(QWidget):
         p.setBrush(self._card)
         p.drawRoundedRect(QRectF(self.rect()), m.px(18), m.px(18))
         d = m.px(96)
-        p.setBrush(self._color)
-        p.drawEllipse(QRectF((self.width() - d) / 2, m.px(10), d, d))
-        f = QFont(FONT_UI)
-        f.setBold(True)
-        f.setPixelSize(m.pt(12))
-        p.setFont(f)
+        circle = QPainterPath()
+        circle.addEllipse(QRectF((self.width() - d) / 2, m.px(10), d, d))
+        paint_swatch(p, circle, self._color, self._alpha)
+        p.setFont(self._font())
         p.setPen(self._text)
         y = m.px(10) + d + m.px(4)
         line_h = (self.height() - y - m.px(6)) // max(1, len(self._lines))

@@ -41,6 +41,7 @@ import numpy as np
 # than ``tuple[int, int, int]``, and if it ever changes, it changes here only.
 # Note: plain Python ``int``s, not numpy integers (see core.representative_rgb).
 RGB = tuple[int, int, int]
+RGBA = tuple[int, int, int, int]     # plus alpha: 0 = invisible, 255 = solid
 
 # ---------------------------------------------------------------------------
 # The 8 slots
@@ -199,6 +200,27 @@ def hex_to_rgb(text: str) -> RGB:
         raise ValueError(f"Expected 6 hex digits, got {text!r}")
     # int(x, 16) parses a base-16 string.
     return (int(t[0:2], 16), int(t[2:4], 16), int(t[4:6], 16))
+
+
+def hex_to_rgba(text: str) -> tuple[int, int, int, int]:
+    """Like :func:`hex_to_rgb`, but also takes 8 digits. The last two are the
+    alpha, as in Unreal's color picker; without them it's 255 (solid)."""
+    t = text.strip().lstrip("#")
+    r, g, b = hex_to_rgb(t[:6])
+    if len(t) not in (6, 8):
+        raise ValueError(f"Expected 6 or 8 hex digits, got {text!r}")
+    return (r, g, b, int(t[6:], 16) if len(t) == 8 else 255)
+
+
+# How a color code can look: name -> example. Chosen in the preferences.
+CODE_STYLES = {"hex": "B64131", "#hex": "#B64131", "hexa": "B64131FF", "#hexa": "#B64131FF"}
+
+
+def color_code(rgb, alpha: int = 255, style: str = "hex") -> str:
+    """A color as text in one of the :data:`CODE_STYLES`. A color that isn't
+    solid always gets its two alpha digits, so they can't get lost unnoticed."""
+    text = ("#" if style.startswith("#") else "") + rgb_to_hex(rgb)
+    return text + f"{alpha:02X}" if style.endswith("a") or alpha < 255 else text
 
 
 def slot_lab_array() -> np.ndarray:

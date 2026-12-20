@@ -66,7 +66,7 @@ def test_touch_pairs_skip_transparent_pixels():
     proj = ColorMaskProject(Image.fromarray(arr, "RGBA"))
     assert len(proj._touch_pairs()[2]) == 0
     # Changing the alpha policy rebuilds them.
-    proj.set_alpha_options(ignore_alpha=True)
+    proj.set_alpha_options(mode="ignore")
     assert list(proj._touch_pairs()[2]) == [3]
 
 

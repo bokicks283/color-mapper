@@ -224,7 +224,7 @@ def test_cutoff_uses_the_edited_alpha():
     assert p.total_counted == 10 * 36
     p.set_alpha_options(strength=200)
     assert p.total_counted == 10 * 54
-    p.set_alpha_options(ignore_alpha=True)
+    p.set_alpha_options(mode="ignore")
     assert p.total_counted == 10 * 72 and (p.alpha_channel() == 255).all()
 
 

@@ -34,6 +34,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..palette import color_code
+
 FONT_UI = "Roboto"         # bundled in ui/fonts, loaded by app.load_fonts()
 FONT_LETTER = "Reem Kufi"
 
@@ -225,6 +227,7 @@ class Metrics:
 # The theme in use. Dialogs and menus are created on the fly all over the app;
 # they read it here instead of having it passed through every call.
 _current: tuple[Palette, Metrics] = (DARK, Metrics())
+_code_style = "hex"
 
 
 def current() -> tuple[Palette, Metrics]:
@@ -232,9 +235,14 @@ def current() -> tuple[Palette, Metrics]:
     return _current
 
 
-def set_current(pal: Palette, m: Metrics) -> None:
-    global _current
-    _current = (pal, m)
+def set_current(pal: Palette, m: Metrics, code_style: str = "hex") -> None:
+    global _current, _code_style
+    _current, _code_style = (pal, m), code_style
+
+
+def code(rgb, alpha: int = 255) -> str:
+    """A color code the way the user wants to see (and copy) it."""
+    return color_code(rgb, alpha, _code_style)
 
 
 def build_stylesheet(p: Palette, m: Metrics) -> str:
@@ -319,6 +327,8 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     }}
     QFrame[pill="group"] QLabel {{ color: {p.active_text}; background: transparent; }}
     QFrame[pill="group"] QLabel:disabled {{ color: {p.muted}; }}
+    QFrame[pill="group"]:disabled {{ background: {p.button_hi}; }}
+    QFrame[pill="group"] QToolButton:disabled {{ background: transparent; }}
     QFrame[pill="group"] QToolButton {{
         background: {p.active}; color: {p.active_text}; border: none;
         border-radius: {m.px(10)}px; min-width: {m.px(20)}px; max-width: {m.px(20)}px;
@@ -337,6 +347,7 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
         margin: -{(m.slider_handle - m.slider_groove) // 2}px 0; border-radius: {m.slider_handle // 2}px;
     }}
     QSlider::handle:horizontal:hover {{ background: {p.button_hi}; }}
+    QSlider::handle:horizontal:disabled {{ background: {p.muted}; }}
 
     /* ---- viewport tabs: rounded on top only ---- */
     QPushButton[tab="true"] {{
@@ -345,6 +356,8 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
         min-height: {m.tab_h}px; max-height: {m.tab_h}px;
         padding: 0 {m.px(16)}px; font-size: {m.pt(19)}px;
     }}
+    /* when they'd be wider than the views (toolbar.HeadRow) */
+    QPushButton[tab="true"][narrow="true"] {{ padding: 0 {m.px(9)}px; font-size: {m.pt(14)}px; }}
     QPushButton[tab="true"]:checked {{ background: {p.active}; color: {p.active_text}; }}
     QPushButton[tab="true"]:hover:!checked {{ background: {p.button_hi}; }}
 

@@ -212,7 +212,7 @@ def test_bmp_with_transparency_refuses_and_writes_nothing(tmp_path):
         proj.export(tmp_path / "out", image_format="bmp")
     assert not (tmp_path / "out").exists()
     # With Ignore Alpha the mask is opaque, so BMP is fine.
-    proj.set_alpha_options(ignore_alpha=True)
+    proj.set_alpha_options(mode="ignore")
     proj.export(tmp_path / "out", image_format="bmp")
 
 

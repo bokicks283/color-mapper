@@ -11,6 +11,7 @@ import pytest
 from PySide6.QtCore import QSettings
 
 from colormask_mapper import __main__ as entry
+from colormask_mapper.core import ColorMaskProject, Settings
 from colormask_mapper.ui import theme
 from colormask_mapper.ui.app import load_fonts, make_app
 from colormask_mapper.ui.preferences import Prefs
@@ -73,7 +74,7 @@ def test_prefs_round_trip(tmp_path):
 
 def test_window_shell(window):
     assert [b.text() for b in window.tab_buttons.values()] == \
-        ["Original", "Color Map", "Reconstruction"]
+        ["Original", "Color Map", "Reconstruction", "Alpha"]
     assert "Import an image" in window.status.text()
 
 
@@ -203,7 +204,8 @@ def test_dropdown_keeps_and_reports_its_choice(qtbot):
 def test_every_dialog_uses_our_frame(window, prefs, qtbot):
     from colormask_mapper.ui.dialogs import AppDialog, ExportDialog, MessageDialog
     from colormask_mapper.ui.preferences import PreferencesDialog
-    for dlg in (ExportDialog("x", "png", {"mask"}, window), MessageDialog("Hi", "Text", ["OK"], window),
+    project = ColorMaskProject(make_stripes(TWELVE), Settings())
+    for dlg in (ExportDialog(project, "x", {"mask"}, parent=window), MessageDialog("Hi", "Text", ["OK"], window),
                 PreferencesDialog(prefs, window.apply_preferences, window)):
         assert isinstance(dlg, AppDialog)
         dlg.show()

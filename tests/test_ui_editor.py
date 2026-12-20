@@ -77,13 +77,12 @@ def test_ignore_alpha_shows_the_original_opaque(window, qtbot, tmp_path):
     qtbot.waitUntil(lambda: window.project is not None, timeout=15_000)
     wait_idle(qtbot, window)
     assert corner_alpha() == 0
-    window.ignore_alpha_buttons[0].setChecked(True)
-    assert window.project.settings.ignore_alpha
-    assert all(b.isChecked() for b in window.ignore_alpha_buttons)   # both pills agree
-    assert not window.alpha_pill.isEnabled()                         # nothing to edit
+    mode = window.toolbar.alpha_mode
+    mode.setCurrentText("Ignore")
+    assert window.project.settings.alpha_mode == "ignore"
     assert corner_alpha() == 255
     window.undo()                                     # alpha changes can be undone too
-    assert corner_alpha() == 0 and not window.ignore_alpha_buttons[0].isChecked()
+    assert corner_alpha() == 0 and mode.currentText() == "Transparency"
 
 
 # ------------------------------------------------------------ viewport ------
@@ -197,8 +196,8 @@ def test_slot_change_swaps(opened):
 
 
 def test_channels_stepper_reassigns(opened, qtbot):
-    opened.k_stepper.setValue(3)
-    opened.k_stepper.valueChanged.emit(3)
+    opened.toolbar.k_stepper.setValue(3)
+    opened.toolbar.k_stepper.valueChanged.emit(3)
     wait_idle(qtbot, opened)
     assert opened.project.num_groups == 3
     opened.undo()
@@ -246,7 +245,7 @@ def test_card_contents_fit_inside_the_card(opened, qtbot, ui, font):
             assert card.rect().contains(w.rect().translated(spot)), w
             if w is not card.tray:
                 assert w.height() >= w.minimumSizeHint().height(), w
-        hexcard.set_color("DDDDDD", edited=True)
+        hexcard.set_color((0xDD, 0xDD, 0xDD, 255), edited=True)
         for text in (card.name, card.coverage, card.merge, card.split, hexcard.text):
             assert text.width() >= text.sizeHint().width(), text.text()
         for dot in card.tray.findChildren(type(card.badge)):
@@ -265,7 +264,7 @@ def test_pill_radius_is_at_most_half_its_height():
 
 
 def test_tabs_end_at_the_viewport_edge(opened):
-    last = opened.tab_buttons["Reconstruction"]
+    last = opened.tab_buttons["Alpha"]
     assert right_edge(last, opened) == right_edge(opened.viewport, opened)
     bottom = last.mapTo(opened, last.rect().bottomLeft()).y()
     assert bottom + 1 == opened.viewport.mapTo(opened, opened.viewport.rect().topLeft()).y()
@@ -283,6 +282,8 @@ def test_split_views_are_one_unit(opened, qtbot):
 
 def test_wider_sidebar_widens_the_cards_and_is_remembered(opened, qtbot):
     from colormask_mapper.ui.main_window import MainWindow
+    opened.resize(1900, 860)                          # (the sidebar may take a third of it)
+    qtbot.wait(30)
     card, hexcard = opened.channels.rows[0]
     before, hex_before = card.width(), hexcard.width()
     opened.splitter.moveSplitter(opened.sidebar.width() + 120, 1)
@@ -299,7 +300,7 @@ def test_sidebar_has_limits(opened):
     opened.splitter.moveSplitter(10, 1)
     assert opened.sidebar.width() == opened.channels.needed_width()
     opened.splitter.moveSplitter(5000, 1)
-    assert opened.sidebar.width() <= opened.width() // 2
+    assert opened.sidebar.width() <= max(opened.channels.needed_width(), opened.width() // 3)
 
 
 def test_status_text_is_centered_in_its_bar(opened):

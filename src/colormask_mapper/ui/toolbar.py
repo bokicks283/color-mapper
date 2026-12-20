@@ -1,4 +1,7 @@
-"""toolbar.py - the round icon buttons on the same line as the view tabs.
+"""toolbar.py - the tools above the views, and the round icon buttons.
+
+The tools that work on the whole app (import, export, undo, redo) are in the
+title bar; :class:`ToolBar` holds the ones that work on the image.
 
 Icons are drawn with a few lines in code instead of image files, so they're
 sharp at every size and always in the theme's colors. Each icon is described
@@ -9,14 +12,24 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPaintEvent, QPen
-from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QPushButton, QWidget
 
+from ..core import MAX_GROUPS
 from . import theme
 from . import widgets as W
 
 # Tools change what clicking in a view does. PICK (no tool button on) is the
 # normal behavior.
 PICK, SIMILAR, BOX = "pick", "similar", "box"
+
+# The names of the alpha modes (core.ALPHA_MODES) and what they do.
+ALPHA_TIPS = {
+    "Transparency": "How see-through a pixel is.\n"
+                    "Pixels below the cutoff don't count; the mask keeps the alpha.",
+    "Data": "Something else is stored in the alpha (roughness, height...).\n"
+            "Every pixel counts and shows solid; the alpha goes into the mask unchanged.",
+    "Ignore": "Pretend there is no alpha.\nEvery pixel counts, and the mask is fully solid.",
+}
 
 
 class ToolButton(QAbstractButton):
@@ -95,6 +108,12 @@ class ToolButton(QAbstractButton):
             pen.setDashPattern([2.0, 2.0])
             p.setPen(pen)
             p.drawRect(QRectF(.30, .32, .40, .36))
+        elif kind == "colors":                   # a palette of dots
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(pen.color())
+            for row in range(3):
+                for col in range(3):
+                    p.drawEllipse(QPointF(.34 + .16 * col, .34 + .16 * row), .055, .055)
         elif kind == "similar":                  # a magic wand with sparkles
             line((.29, .71), (.54, .46))
             for x, y, r in ((.65, .35, .09), (.41, .32, .05), (.69, .60, .05)):
@@ -103,37 +122,70 @@ class ToolButton(QAbstractButton):
 
 
 class ToolBar(QWidget):
-    """Import, Export | Select similar, Box select | Undo, Redo, Fit."""
+    """The image tools, in groups: Select | Channels | Alpha | Color.
+
+    When they don't fit on one line, whole groups move to the next line. A
+    group only breaks up if it's wider than the toolbar itself.
+    """
 
     toolChanged = Signal(str)                    # PICK, SIMILAR or BOX
     toleranceChanged = Signal(float)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.import_button = ToolButton("import", "Import an image (Ctrl+O)")
-        self.export_button = ToolButton("export", "Export (Ctrl+E)")
+        # -- select
         self.similar_button = ToolButton(
             "similar", "Select similar: click a pixel to select every color close to it.\n"
                        "Shift+click adds more.", checkable=True)
-        self.box_button = ToolButton(
-            "box", "Box select: drag a rectangle to select the colors inside it.\n"
-                   "Shift+drag adds more.", checkable=True)
-        self.undo_button = ToolButton("undo", "Undo (Ctrl+Z)")
-        self.redo_button = ToolButton("redo", "Redo (Ctrl+Y)")
-        self.fit_button = ToolButton("fit", "Fit the image to the view (F)")
-        self.buttons = (self.import_button, self.export_button, self.similar_button,
-                        self.box_button, self.undo_button, self.redo_button, self.fit_button)
         self.tolerance = W.LabeledSlider(
             "Similar:", 40, 1, 8, decimals=0,
             tooltip="How different a color may be and still be selected")
-        self.tolerance.slider.setMinimumWidth(60)      # (can shrink in a narrow window)
-        self.row = QHBoxLayout(self)
-        self.row.setContentsMargins(0, 0, 0, 0)
-        for b in self.buttons:
-            if b in (self.similar_button, self.undo_button):
-                self.row.addSpacing(10)          # a wider gap starts a new group
-            self.row.addWidget(b)
-        self.row.addWidget(self.tolerance)
+        self.box_button = ToolButton(
+            "box", "Box select: drag a rectangle to select the colors inside it.\n"
+                   "Shift+drag adds more.", checkable=True)
+        self.colors_button = ToolButton("colors", "All colors: a window with every color of the image")
+        self.fit_button = ToolButton("fit", "Fit the image to the view (F)")
+        # -- channels
+        self.k_stepper = W.Stepper("Channels:", 1, MAX_GROUPS, 8,
+                                   tooltip="How many channels Auto Assign creates")
+        self.detail = W.LabeledSlider(
+            "Detail:", 2.0, 0.1, 1.0,
+            tooltip="Lower keeps more detail (grain, borders).\nHigher keeps channel colors "
+                    "closer to the originals.\n1.0 balances both.")
+        self.auto_button = W.pill("Auto Assign", tooltip="Sort all colors into channels again. "
+                                                         "Replaces your edits (Ctrl+Z brings them back)")
+        # -- alpha
+        self.alpha_mode = W.PillSelect(list(ALPHA_TIPS), prefix="Alpha: ", tips=ALPHA_TIPS,
+                                       tooltip="What the image's alpha channel means")
+        self.cutoff = W.LabeledSlider(
+            "Cutoff:", 255, 1, 8, decimals=0,
+            tooltip="Pixels with less alpha than this are treated as empty: they don't count when\n"
+                    "colors are sorted into channels or coverage is measured. They keep their\n"
+                    "alpha in the exported mask. 0 counts every pixel.")
+        self.alpha_button = W.pill("Alpha edits", tooltip="Strength, contrast and invert for the "
+                                                          "image's transparency")
+        # -- color
+        self.shift_button = W.pill("Color Shift", tooltip="Tint, hue, saturation and brightness for "
+                                                          "one, several or all channels")
+        self.reset_button = W.pill("Reset colors", tooltip="Back to the original colors, for the "
+                                                           "selected channels or for all")
+
+        self.icons = (self.similar_button, self.box_button, self.colors_button, self.fit_button)
+        self.pill_groups = (self.tolerance, self.k_stepper, self.detail, self.cutoff)
+        self.flow = W.FlowLayout(self)
+        self.groups: list[W.FlowLayout] = []
+        contents: tuple[tuple[QWidget, ...], ...] = (
+            (self.similar_button, self.tolerance, self.box_button, self.colors_button, self.fit_button),
+            (self.k_stepper, self.detail, self.auto_button),
+            (self.alpha_mode, self.cutoff, self.alpha_button),
+            (self.shift_button, self.reset_button))
+        for widgets in contents:
+            host = QWidget()
+            group = W.FlowLayout(host)
+            for w in widgets:
+                group.addWidget(w)
+            self.groups.append(group)
+            self.flow.addWidget(host)
         self.tolerance.hide()
         self.similar_button.toggled.connect(lambda on: self._toggled(self.similar_button, on))
         self.box_button.toggled.connect(lambda on: self._toggled(self.box_button, on))
@@ -157,18 +209,29 @@ class ToolBar(QWidget):
 
     def apply_theme(self) -> None:
         m = theme.current()[1]
-        self.row.setSpacing(m.px(6))
-        self.tolerance.set_margins(m)
-        for b in self.buttons:
-            b.setFixedSize(b.sizeHint())
+        self.flow.setSpacing(m.px(20))           # between groups
+        self.flow.line_gap = m.px(7)
+        for group in self.groups:
+            group.setSpacing(m.px(6))
+            group.invalidate()
+        for pill in self.pill_groups:
+            pill.set_margins(m)
+        self.alpha_mode.refresh()
+        for b in self.icons:
+            b.setFixedSize(m.pill_h, m.pill_h)   # as high as the pills beside them
+        for group in self.groups:                # (Qt would notice the new sizes only later)
+            host = group.parentWidget()
+            if host is not None:
+                host.updateGeometry()
+        self.flow.activate()
 
 
 class HeadRow(QWidget):
-    """The line above the views: toolbar on the left, tabs on the right.
+    """The area above the views: the toolbar on the left, the tabs on the right.
 
-    When both don't fit side by side, the toolbar gets a line of its own
-    above the tabs. The tabs always touch the bottom edge, where the image
-    area begins.
+    When both don't fit side by side, the toolbar gets lines of its own above
+    the tabs. The tabs always touch the bottom edge, where the image area
+    begins. If even they are too wide, they get smaller.
     """
 
     def __init__(self, toolbar: ToolBar, tabs: QWidget, parent: QWidget | None = None):
@@ -176,21 +239,44 @@ class HeadRow(QWidget):
         self.toolbar, self.tabs = toolbar, tabs
         toolbar.setParent(self)
         tabs.setParent(self)
+        self._tab_widths = (0, 0)                # normal, narrow
+        self._narrow = False
+
+    def apply_theme(self) -> None:
+        """Measure the tabs again (the text size may have changed)."""
+        widths = []
+        for narrow in (True, False):
+            self._set_narrow(narrow)
+            widths.append(self.tabs.sizeHint().width())
+        self._tab_widths = (widths[1], widths[0])
+        self.setMinimumWidth(widths[0])
+        self.arrange()
+
+    def _set_narrow(self, narrow: bool) -> None:
+        self._narrow = narrow
+        for b in self.tabs.findChildren(QPushButton):
+            b.setProperty("narrow", narrow)
+            W.restyle(b)
+            b.updateGeometry()
+        layout = self.tabs.layout()
+        if layout is not None:
+            layout.invalidate()
 
     def arrange(self) -> None:
+        narrow = self._tab_widths[0] > self.width()
+        if narrow != self._narrow:
+            self._set_narrow(narrow)
         gap = theme.current()[1].px(8)
         tool, tab = self.toolbar.sizeHint(), self.tabs.sizeHint()
-        two_lines = tool.width() + 2 * gap + tab.width() > self.width()
-        height = tab.height() + (tool.height() + gap if two_lines else 0)
+        beside = tool.width() + 2 * gap + tab.width() <= self.width()
+        tool_h = tool.height() if beside else self.toolbar.heightForWidth(self.width())
+        height = tab.height() if beside else tool_h + gap + tab.height()
         if height != self.height():
             self.setFixedHeight(height)
         self.tabs.setGeometry(self.width() - tab.width(), height - tab.height(),
                               tab.width(), tab.height())
-        y = 0 if two_lines else (tab.height() - tool.height()) // 2
-        self.toolbar.setGeometry(0, y, min(tool.width(), self.width()), tool.height())
-
-    def minimumSizeHint(self) -> QSize:
-        return QSize(self.tabs.sizeHint().width(), self.tabs.sizeHint().height())
+        self.toolbar.setGeometry(0, (tab.height() - tool_h) // 2 if beside else 0,
+                                 tool.width() if beside else self.width(), tool_h)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

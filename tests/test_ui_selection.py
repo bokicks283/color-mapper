@@ -103,7 +103,7 @@ def test_click_a_pixel_highlights_its_color(win, qtbot):
     ci = p.color_at_pixel(stripe(4), 3)
     assert win.selection.colors == {ci} and win.selection.channels == []
     assert "60 pixels" in win.status.text() and "0028C8" not in win.status.text()
-    assert "#1E28C8" in win.status.text()
+    assert "1E28C8" in win.status.text()
     wait_idle(qtbot, win)
     overlay = win.viewport.panes["Original"].view.overlay.pixmap().toImage()
     for i in range(12):
@@ -222,7 +222,7 @@ def test_swatch_right_click_opens_the_move_menu(win, monkeypatch):
     monkeypatch.setattr(RoundMenu, "show_below",
                         lambda self, anchor: seen.extend(a.text() for a in self.actions()))
     QTest.mouseClick(win.channels.rows[0][0].swatches[0][0], RIGHT)
-    assert seen[0].startswith("Move #") and seen[-1] == "New channel"
+    assert seen[0].startswith("Move 0F0F0F") and seen[-1] == "New channel"
     assert not win.selection
 
 
@@ -293,8 +293,9 @@ def test_a_new_edit_clears_redo(win):
 
 
 def test_toolbar_moves_above_the_tabs_when_narrow(win, qtbot):
+    win.head.resize(win.head.toolbar.sizeHint().width() + win.head.tabs.width() + 40, win.head.height())
     tall = win.head.height()
-    assert tall == win.head.tabs.height()
+    assert tall == win.head.tabs.height()                 # side by side
     win.head.resize(win.head.tabs.sizeHint().width() + 60, tall)
     assert win.head.height() > tall
     assert win.head.toolbar.geometry().bottom() < win.head.tabs.y()

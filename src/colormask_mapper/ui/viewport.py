@@ -1,4 +1,4 @@
-"""viewport.py - the image views: zoom, pan, split panes, per-view option pills.
+"""viewport.py - the image views: zoom, pan, split panes.
 
 Qt's Graphics View framework
 ----------------------------
@@ -14,8 +14,8 @@ and the view's ``SmoothPixmapTransform`` hint is off.
 
 Split view
 ----------
-Each toggle tab that's on gets a :class:`Pane` (rounded card + view +
-option pills). Panes share zoom and position through :class:`ViewSync`:
+Each toggle tab that's on gets a :class:`Pane` (the view and a hint text).
+Panes share zoom and position through :class:`ViewSync`:
 when one view changes, the others copy its scale and centre point, so all
 panes always show the same part of the texture.
 """
@@ -25,7 +25,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (QBrush, QColor, QImage, QMouseEvent, QPainter, QPaintEvent, QPen,
                            QPixmap, QTransform, QWheelEvent)
 from PySide6.QtWidgets import (QFrame, QGraphicsPixmapItem, QGraphicsScene, QGraphicsView,
@@ -331,8 +331,7 @@ class ViewSync:
 
 
 class Pane(QFrame):
-    """One view in the viewport: the image and, floating at its top-left, that
-    view's option pills."""
+    """One view in the viewport: the image, or a hint while there is none."""
 
     def __init__(self, name: str, parent: QWidget | None = None):
         super().__init__(parent)
@@ -341,57 +340,17 @@ class Pane(QFrame):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.view)
-        # The options float over the view (a child placed by hand, not in
-        # the layout), like the Figma design's pills over the image.
-        self.options = QWidget(self)
-        self.options_row = W.FlowLayout(self.options)     # wraps when the pane is narrow
-        # Qt re-lays the options out on its own (shown, hidden, restyled) and
-        # may shrink them to their minimum; re-place them after it does.
-        self.options.installEventFilter(self)
-        self._place_pending = False
         self.hint = W.label("", "hint")
         self.hint.setParent(self)
         self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._metrics = Metrics()
-
-    def apply_metrics(self, m: Metrics, palette: Palette) -> None:
-        self._metrics = m
-        self.options_row.setSpacing(m.px(8))
-        self.view.set_colors(palette)
-        self._place()
-
-    def add_option(self, widget: QWidget) -> None:
-        self.options_row.addWidget(widget)
-        self._place()
-
     def set_hint(self, text: str) -> None:
         self.hint.setText(text)
         self.hint.setVisible(bool(text))
-        self._place()
-
-    def _place(self) -> None:
-        m = self._metrics.px(14)
-        width = max(50, self.width() - 2 * m)
-        self.options.setGeometry(m, m, width, self.options_row.heightForWidth(width))
-        self.hint.setGeometry(0, 0, self.width(), self.height())
         self.hint.raise_()
-        self.options.raise_()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._place()
-
-    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
-        if obj is self.options and event.type() in (QEvent.Type.LayoutRequest,
-                                                    QEvent.Type.Show, QEvent.Type.Resize):
-            if not self._place_pending:
-                self._place_pending = True
-                QTimer.singleShot(0, self._deferred_place)
-        return super().eventFilter(obj, event)
-
-    def _deferred_place(self) -> None:
-        self._place_pending = False
-        self._place()
+        self.hint.setGeometry(self.rect())       # over the view, not in the layout
 
 
 class ViewportArea(QFrame):
@@ -425,7 +384,7 @@ class ViewportArea(QFrame):
         self.selection_bar.apply_metrics(m)
         self._margin = m.px(14)
         for pane in self.panes.values():
-            pane.apply_metrics(m, palette)
+            pane.view.set_colors(palette)
 
     def set_visible_panes(self, names: list[str]) -> None:
         for name, pane in self.panes.items():

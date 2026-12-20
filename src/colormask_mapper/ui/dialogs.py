@@ -18,12 +18,14 @@ don't snap.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import (QDialog, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSizeGrip, QVBoxLayout, QWidget)
 
-from ..core import IMAGE_FORMATS
+from ..core import IMAGE_FORMATS, ColorMaskProject
 from . import theme
 from . import widgets as W
 from .titlebar import WindowButton
@@ -219,15 +221,22 @@ EXPORT_FILES: dict[str, tuple[str, str, str]] = {
 
 
 class ExportDialog(AppDialog):
-    """Folder, file type, and which files to write."""
+    """Folder, file type, which files to write, and what to call them.
 
-    copyRequested = Signal()             # "Copy all hex codes"
+    ``names`` are the names the user chose before for this image (name ->
+    file name without its ending); the others start with their default.
+    """
 
-    def __init__(self, folder: str, fmt: str, files: set[str], parent: QWidget | None = None):
+    copyRequested = Signal()             # "Copy all color codes"
+
+    def __init__(self, project: ColorMaskProject, folder: str, files: set[str],
+                 names: dict[str, str] | None = None, parent: QWidget | None = None):
         super().__init__("Export", parent)
         m = theme.current()[1]
+        self.project = project
         self.folder = QLineEdit(folder)
-        browse = W.pill("Browse...")
+        self.folder.setToolTip("Where the files go")
+        browse = W.pill("Browse...", tooltip="Choose the folder")
         browse.setAutoDefault(False)
         browse.clicked.connect(self._browse)
         row = QHBoxLayout()
@@ -236,38 +245,112 @@ class ExportDialog(AppDialog):
         row.addWidget(browse)
         self.toggles = {name: W.Toggle(text, name in files, tip)
                         for name, (text, tip, _arg) in EXPORT_FILES.items()}
-        self.fmt = W.PillSelect([f.upper() for f in IMAGE_FORMATS], fmt.upper())
-        self.fmt.setAutoDefault(False)
-        self.fmt.setToolTip("All types are lossless. JPG isn't offered: it blurs the hard "
-                            "edges between channels into colors the material reads wrong.")
-        self.rle = W.Toggle("Compress TGA (RLE, still lossless)")
+        self.fmt = W.PillSelect([f.upper() for f in IMAGE_FORMATS],
+                                project.settings.image_format.upper(),
+                                tooltip="All types are lossless. JPG isn't offered: it blurs the hard "
+                                        "edges between channels into colors the material reads wrong.")
+        self.rle = W.Toggle("Compress TGA", tooltip="Smaller TGA files (RLE), still lossless")
+        self.opacity = W.Toggle(
+            "Write channel opacity into the mask",
+            tooltip="Multiplies the mask's alpha by the opacity you gave each channel.\n"
+                    "Careful: a material that uses both the mask's alpha and the A of the\n"
+                    "color parameters then applies it twice.")
+
+        # One line per file: its switch, its name, its ending.
+        self.defaults = project.default_names()
+        self.names: dict[str, QLineEdit] = {}
+        self.endings: dict[str, QLabel] = {}
+        first = max(t.sizeHint().width() for t in self.toggles.values())
         rows: list[tuple[str, QWidget | QHBoxLayout]] = [("Folder", row)]
-        rows += [("" if i else "Files", t) for i, t in enumerate(self.toggles.values())]
-        self.body.addLayout(form_grid([*rows, ("Image type", self.fmt), ("", self.rle)]))
-        copy = W.pill("Copy all hex codes", tooltip="Copies a list of every channel and its color")
+        for name, toggle in self.toggles.items():
+            field = self.names[name] = QLineEdit((names or {}).get(name, self.defaults[name]))
+            field.setToolTip("The file's name, without its ending")
+            ending = self.endings[name] = W.label("")
+            toggle.setMinimumWidth(first)
+            line = QHBoxLayout()
+            line.setSpacing(m.px(10))
+            line.addWidget(toggle)
+            line.addWidget(field, 1)
+            line.addWidget(ending)
+            rows.append(("" if len(rows) > 1 else "Files", line))
+        self.body.addLayout(form_grid([*rows, ("Image type", self.fmt), ("", self.rle),
+                                       ("", self.opacity)]))
+        self.problem = W.label("")               # why Export is off
+        self.problem.setWordWrap(True)
+        self.body.addWidget(self.problem)
+        copy = W.pill("Copy all color codes", tooltip="Copies a list of every channel and its color")
         copy.setAutoDefault(False)
         copy.clicked.connect(self._copy)
         self._copy_button = copy
         self.footer.addWidget(copy)
         self.ok = self.add_buttons("Export")
         for signal in (*(t.toggled for t in self.toggles.values()), self.folder.textChanged,
-                       self.fmt.currentTextChanged):
+                       *(f.textChanged for f in self.names.values()), self.fmt.currentTextChanged):
             signal.connect(lambda _v: self._sync())
         self._sync()
-        self.resize(m.px(600), self.sizeHint().height())
+        self.ok.setToolTip("Write the files")
+        self.resize(m.px(680), self.sizeHint().height())
 
     def _sync(self) -> None:
         """Only offer what makes sense for what's ticked."""
         files = self.files()
         images = bool(files & {"mask", "reconstruction"})
-        self.fmt.setEnabled(images)
-        self.rle.setEnabled(images and self.fmt.currentText() == "TGA")
-        self.ok.setEnabled(bool(files) and bool(self.folder.text().strip()))
+        W.set_available(self.fmt, images, "Only for images")
+        W.set_available(self.rle, images and self.fmt.currentText() == "TGA", "Only for TGA")
+        p = self.project
+        W.set_available(
+            self.opacity, "mask" in files and p.settings.alpha_mode == "transparency"
+            and min(p.output_alpha, default=255) < 255,
+            "Only with a color map" if "mask" not in files else
+            "Only in Transparency mode" if p.settings.alpha_mode != "transparency" else
+            "Every channel is solid. Click a channel's hex card to change its opacity")
+        fmt = self.fmt.currentText().lower()
+        image = IMAGE_FORMATS[fmt][0]
+        for name, ending in self.endings.items():
+            ending.setText({"colors_txt": ".txt", "colors_json": ".json"}.get(name, image))
+            self.names[name].setEnabled(name in files)
+        width = max(e.sizeHint().width() for e in self.endings.values())
+        for ending in self.endings.values():     # (so the fields end at the same place)
+            ending.setMinimumWidth(width)
+        problem = ""
+        if not files:
+            problem = "Choose at least one file."
+        elif not self.folder.text().strip():
+            problem = "Choose a folder."
+        else:
+            try:
+                self.paths()
+            except ValueError as exc:
+                problem = str(exc)
+        self.problem.setText(problem)
+        self.ok.setEnabled(not problem)
+
+    def paths(self) -> dict[str, Path]:
+        """The files that will be written. Raises ValueError for a bad name."""
+        files = self.files()
+        every = self.project.export_paths(self.folder.text().strip(), self.fmt.currentText().lower(),
+                                          self.file_names(), files=files)
+        return {name: path for name, path in every.items() if name in files}
+
+    def file_names(self) -> dict[str, str]:
+        return {name: field.text().strip() for name, field in self.names.items()}
+
+    def accept(self) -> None:
+        """Ask before replacing files under a name the user typed. (With the
+        default names, exporting again is meant to replace the old files.)"""
+        names = self.file_names()
+        taken = [path.name for name, path in self.paths().items()
+                 if names[name] != self.defaults[name] and path.exists()]
+        if taken and choose(self, "Replace files?",
+                            "Already in this folder:\n" + "\n".join(taken),
+                            ["Cancel", "Replace"]) != "Replace":
+            return
+        super().accept()
 
     def _copy(self) -> None:
         self.copyRequested.emit()
         self._copy_button.setText("Copied")
-        QTimer.singleShot(1500, self._copy_button, lambda: self._copy_button.setText("Copy all hex codes"))
+        QTimer.singleShot(1500, self._copy_button, lambda: self._copy_button.setText("Copy all color codes"))
 
     def _browse(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Export to folder", self.folder.text())
@@ -284,4 +367,5 @@ class ExportDialog(AppDialog):
         return {"out_dir": self.folder.text().strip(),
                 "image_format": self.fmt.currentText().lower(),
                 "tga_rle": self.rle.isEnabled() and self.rle.isChecked(),
-                "save_project": False, **chosen}
+                "opacity_in_mask": self.opacity.isEnabled() and self.opacity.isChecked(),
+                "names": self.file_names(), "save_project": False, **chosen}

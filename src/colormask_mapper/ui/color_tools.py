@@ -4,7 +4,7 @@
   tint of Color Shift).
 - :class:`ColorShiftDialog`: tint, hue, saturation and brightness for one,
   several or all channels at once. It stays open next to the main window.
-- :class:`AlphaPanel`: the small panel under the "Alpha" pill.
+- :class:`AlphaPanel`: the small panel under the "Alpha edits" pill.
 
 None of them touches the project. They report what the user is trying out
 (``changed``), the main window shows it as a preview, and only Apply / OK
@@ -135,15 +135,20 @@ class HueBar(_DragArea):
 
 
 class ColorPicker(AppDialog):
-    """Pick a color. ``changed(rgb)`` fires while trying colors out."""
+    """Pick a color. ``changed((r, g, b, alpha))`` fires while trying colors out.
+
+    ``alpha`` (0-255) is how solid the color starts; None leaves out the
+    opacity slider.
+    """
 
     changed = Signal(object)
 
     def __init__(self, title: str, color: palette.RGB, original: palette.RGB | None = None,
-                 parent: QWidget | None = None):
+                 parent: QWidget | None = None, alpha: int | None = None):
         super().__init__(title, parent)
         self.original = original
         self._rgb = color
+        self._alpha = 255 if alpha is None else alpha
         self._hsv = colorsys.rgb_to_hsv(*(c / 255 for c in color))
         m = theme.current()[1]
 
@@ -151,8 +156,18 @@ class ColorPicker(AppDialog):
         self.square.dragged.connect(lambda x, y: self._set_hsv(self._hsv[0], x, 1 - y))
         self.hue_bar.dragged.connect(lambda x, _y: self._set_hsv(min(x, 0.9999), *self._hsv[1:]))
         self.hex_box = QLineEdit()
-        self.hex_box.setMaxLength(7)
-        self.hex_box.setToolTip("Type or paste a hex code")
+        self.hex_box.setMaxLength(9 if alpha is not None else 7)
+        self.hex_box.setToolTip("Type or paste a color code, with or without #" + (
+            ".\nTwo extra digits set the opacity, as in Unreal (FF = solid)" if alpha is not None else ""))
+        self.square.setToolTip("Drag: saturation from left to right, brightness from bottom to top")
+        self.hue_bar.setToolTip("Drag: the hue")
+        self.opacity = W.LabeledSlider(
+            "Opacity", 100, 1, 100, decimals=0, suffix="%",
+            tooltip="How solid the channel's color is. It's the A of its color in Unreal, and the\n"
+                    "last two digits of the color code. The mask stays as it is, unless you turn\n"
+                    "on \"Write channel opacity into the mask\" when you export.")
+        self.opacity.setVisible(alpha is not None)
+        self.opacity.moved.connect(self._on_opacity)
         self.hex_box.textEdited.connect(self._on_hex)
         row = QHBoxLayout()
         row.setSpacing(m.px(8))
@@ -160,7 +175,7 @@ class ColorPicker(AppDialog):
         if original is not None:
             self.original_dot = W.ColorDot(QColor(*original), size)
             self.original_dot.setToolTip("The original color. Click to go back to it")
-            self.original_dot.clicked.connect(lambda _mods: self.set_color(original))
+            self.original_dot.clicked.connect(lambda _mods: self._use_original())
             row.addWidget(W.label("Original"))
             row.addWidget(self.original_dot)
             row.addSpacing(m.px(8))
@@ -172,6 +187,7 @@ class ColorPicker(AppDialog):
         row.addWidget(self.hex_box, 1)
         self.body.addWidget(self.square)
         self.body.addWidget(self.hue_bar)
+        self.body.addWidget(self.opacity)
         self.body.addLayout(row)
         self.add_buttons()
         self._show(update_hex=True)
@@ -179,38 +195,60 @@ class ColorPicker(AppDialog):
     def color(self) -> palette.RGB:
         return self._rgb
 
+    def alpha(self) -> int:
+        return self._alpha
+
+    def _report(self) -> None:
+        self.changed.emit((*self._rgb, self._alpha))
+
+    def _on_opacity(self, percent: float) -> None:
+        self._alpha = round(percent * 2.55)
+        self._show(update_hex=True)
+        self._report()
+
+    def _use_original(self) -> None:
+        if self.original is not None:
+            self._alpha = 255
+            self.set_color(self.original)
+
     def set_color(self, rgb: palette.RGB) -> None:
         self._rgb = rgb
         h, s, v = colorsys.rgb_to_hsv(*(c / 255 for c in rgb))
         # Grey has no hue: keep the old one, so the square doesn't jump to red.
         self._hsv = (h if s > 0 else self._hsv[0], s, v)
         self._show(update_hex=True)
-        self.changed.emit(rgb)
+        self._report()
 
     def _set_hsv(self, h: float, s: float, v: float) -> None:
         self._hsv = (h, s, v)
         r, g, b = (round(c * 255) for c in colorsys.hsv_to_rgb(h, s, v))
         self._rgb = (r, g, b)
         self._show(update_hex=True)
-        self.changed.emit(self._rgb)
+        self._report()
 
     def _on_hex(self, text: str) -> None:
         try:
-            rgb = palette.hex_to_rgb(text)
+            r, g, b, alpha = palette.hex_to_rgba(text)
         except ValueError:
             return                               # still typing
-        self._rgb = rgb
+        if len(text.strip().lstrip("#")) == 8 and not self.opacity.isHidden():
+            self._alpha = alpha                  # (6 digits say nothing about the opacity)
+        rgb = self._rgb = (r, g, b)
         h, s, v = colorsys.rgb_to_hsv(*(c / 255 for c in rgb))
         self._hsv = (h if s > 0 else self._hsv[0], s, v)
         self._show(update_hex=False)             # don't move the cursor while typing
-        self.changed.emit(rgb)
+        self._report()
 
     def _show(self, update_hex: bool) -> None:
         self.square.show_color(*self._hsv)
         self.hue_bar.show_hue(self._hsv[0])
         self.new_dot.set_color(QColor(*self._rgb))
+        self.new_dot.set_alpha(self._alpha)
+        if not self.opacity.slider.isSliderDown():
+            self.opacity.setValue(self._alpha / 2.55)
         if update_hex:
-            self.hex_box.setText(palette.rgb_to_hex(self._rgb))
+            self.hex_box.setText(theme.code(self._rgb, self._alpha) if not self.opacity.isHidden()
+                                 else palette.rgb_to_hex(self._rgb))
 
 
 # ---------------------------------------------------------------------------
@@ -265,7 +303,7 @@ class ColorShiftDialog(AppDialog):
         self.body.addLayout(tint_row)
         for s in self.sliders[1:]:
             self.body.addWidget(s)
-        zero = W.pill("Reset sliders")
+        zero = W.pill("Reset sliders", tooltip="All sliders back to 0")
         zero.setAutoDefault(False)
         zero.clicked.connect(self.reset)
         self.footer.addWidget(zero)
@@ -291,7 +329,8 @@ class ColorShiftDialog(AppDialog):
                 w.hide()
                 w.deleteLater()
         self._dots = []
-        for g, slot in enumerate(project.group_slot):
+        for g in project.order:
+            slot = project.group_slot[g]
             lit = g in on
             dot = W.ColorDot(BADGE[slot] if lit else pal.button_hi, m.px(34), slot,
                              letter_color(slot) if lit else pal.muted,
@@ -309,8 +348,8 @@ class ColorShiftDialog(AppDialog):
         before = self.tint
         picker = ColorPicker("Tint color", before, parent=self)
 
-        def use(rgb: palette.RGB) -> None:
-            self.tint = rgb
+        def use(color: tuple[int, ...]) -> None:
+            rgb = self.tint = (color[0], color[1], color[2])
             self.tint_dot.set_color(QColor(*rgb))
             if round(self.strength.value()) == 0:    # else the new tint would show nothing
                 self.strength.setValue(25)
@@ -341,13 +380,9 @@ class AlphaPanel(QWidget):
         self.contrast = W.LabeledSlider("Contrast", 100, 1, 0, decimals=0, minimum=-100,
                                         tooltip="Pushes alpha towards fully solid and fully "
                                                 "transparent, or (below 0) towards the middle")
-        self.cutoff = W.LabeledSlider("Cutoff", 255, 1, 8, decimals=0,
-                                      tooltip="Pixels with alpha below this are treated as "
-                                              "transparent: ignored when assigning colors, and "
-                                              "their alpha is kept in the mask")
-        self.sliders = [self.strength, self.contrast, self.cutoff]
+        self.sliders = [self.strength, self.contrast]
         self.invert = W.Toggle("Invert", tooltip="Swap transparent and solid")
-        self.reset_button = W.pill("Reset")
+        self.reset_button = W.pill("Reset", tooltip="Back to the image's own transparency")
         self.reset_button.clicked.connect(self._reset)
         for s in self.sliders:
             self.column.addWidget(s)
@@ -373,12 +408,11 @@ class AlphaPanel(QWidget):
     def values(self) -> dict:
         """As keyword arguments of ``ColorMaskProject.set_alpha_options``."""
         return {"strength": round(self.strength.value()), "contrast": round(self.contrast.value()),
-                "invert": self.invert.isChecked(), "alpha_threshold": round(self.cutoff.value())}
+                "invert": self.invert.isChecked()}
 
     def show_settings(self, s: Settings) -> None:
         self.strength.setValue(s.alpha_strength)
         self.contrast.setValue(s.alpha_contrast)
-        self.cutoff.setValue(s.alpha_threshold)
         self.invert.blockSignals(True)
         self.invert.setChecked(s.alpha_invert)
         self.invert.blockSignals(False)

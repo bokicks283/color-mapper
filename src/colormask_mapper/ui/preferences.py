@@ -15,6 +15,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QWidget
 
 from ..core import IMAGE_FORMATS
+from ..palette import CODE_STYLES
 from .dialogs import AppDialog, form_grid
 from .theme import THEMES, Metrics, Palette
 from .widgets import PillSelect, Stepper
@@ -78,6 +79,16 @@ class Prefs:
     def metrics(self) -> Metrics:
         return Metrics(ui_scale=self.ui_percent / 100, font_scale=self.font_percent / 100)
 
+    @property
+    def code_style(self) -> str:
+        """How color codes are shown and copied (a key of palette.CODE_STYLES)."""
+        value = str(self._get("code_style", "hex"))
+        return value if value in CODE_STYLES else "hex"
+
+    @code_style.setter
+    def code_style(self, value: str) -> None:
+        self.store.setValue("code_style", value)
+
     # -- work ---------------------------------------------------------------
     @property
     def export_format(self) -> str:
@@ -125,16 +136,24 @@ class PreferencesDialog(AppDialog):
         super().__init__("Preferences", parent)
         self.prefs = prefs
         self.on_change = on_change
-        self._start = (prefs.theme, prefs.font_percent, prefs.ui_percent, prefs.export_format)
+        self._start = (prefs.theme, prefs.font_percent, prefs.ui_percent, prefs.export_format,
+                       prefs.code_style)
 
-        self.theme_box = PillSelect(["Dark", "Light"], prefs.theme.capitalize())
-        self.font_box = Stepper("", 70, 200, prefs.font_percent, step=10, suffix=" %")
-        self.ui_box = Stepper("", 60, 200, prefs.ui_percent, step=10, suffix=" %")
-        self.fmt_box = PillSelect([f.upper() for f in IMAGE_FORMATS], prefs.export_format.upper())
-        for b in (self.theme_box, self.fmt_box):
-            b.setAutoDefault(False)
+        self.theme_box = PillSelect(["Dark", "Light"], prefs.theme.capitalize(),
+                                    tooltip="The colors of the app")
+        self.font_box = Stepper("", 70, 200, prefs.font_percent, step=10, suffix=" %",
+                                tooltip="Only the text (Ctrl+Shift and + or -)")
+        self.ui_box = Stepper("", 60, 200, prefs.ui_percent, step=10, suffix=" %",
+                              tooltip="Everything, text included (Ctrl and + or -)")
+        self.code_box = PillSelect(
+            list(CODE_STYLES.values()), CODE_STYLES[prefs.code_style],
+            tooltip="How color codes are shown and copied.\nThe last two of 8 digits are the alpha, "
+                    "as in Unreal (FF = solid).\nA channel that isn't solid always shows them.")
+        self.fmt_box = PillSelect([f.upper() for f in IMAGE_FORMATS], prefs.export_format.upper(),
+                                  tooltip="The file type the Export window starts with")
         self.body.addLayout(form_grid([("Theme", self.theme_box), ("Text size", self.font_box),
                                        ("UI size (zoom)", self.ui_box),
+                                       ("Color codes", self.code_box),
                                        ("Default export type", self.fmt_box)]))
         self.add_buttons()
 
@@ -142,20 +161,24 @@ class PreferencesDialog(AppDialog):
         self.font_box.valueChanged.connect(self._apply)
         self.ui_box.valueChanged.connect(self._apply)
         self.fmt_box.currentTextChanged.connect(self._apply)
+        self.code_box.currentTextChanged.connect(self._apply)
 
     def _apply(self, *_args) -> None:
         self.prefs.theme = self.theme_box.currentText().lower()
         self.prefs.font_percent = self.font_box.value()
         self.prefs.ui_percent = self.ui_box.value()
         self.prefs.export_format = self.fmt_box.currentText().lower()
+        self.prefs.code_style = next(k for k, v in CODE_STYLES.items()
+                                     if v == self.code_box.currentText())
         self.on_change()
         self.apply_theme()                       # this window follows along
         self.theme_box.refresh()
         self.fmt_box.refresh()
+        self.code_box.refresh()
         self.adjustSize()
 
     def reject(self) -> None:
-        theme, font, ui, fmt = self._start
+        theme, font, ui, fmt, self.prefs.code_style = self._start
         self.prefs.theme, self.prefs.font_percent = theme, font
         self.prefs.ui_percent, self.prefs.export_format = ui, fmt
         self.on_change()
