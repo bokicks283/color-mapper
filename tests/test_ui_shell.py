@@ -100,7 +100,7 @@ def test_open_image_shows_fidelity(window, tmp_path, prefs, qtbot):
     qtbot.waitUntil(lambda: window.project is not None and not window.jobs.busy, timeout=10_000)
     assert window.project is not None
     assert window.project.settings.image_format == "tga"   # preference default used
-    assert "detail kept" in window.status.text()
+    assert "Detail kept" in window.status.text()
 
 
 def test_update_found_highlights_the_update_pill(window):

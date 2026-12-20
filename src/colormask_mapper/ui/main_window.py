@@ -49,7 +49,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, Q
                                QPushButton, QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, palette, updater
-from ..core import PROJECT_SUFFIX, ColorMaskProject, Settings, Snapshot
+from ..core import MAX_GROUPS, PROJECT_SUFFIX, ColorMaskProject, Settings, Snapshot
 from . import theme
 from . import widgets as W
 from .channel_panel import ChannelPanel, move_menu, swatch_info
@@ -106,7 +106,8 @@ class MainWindow(QMainWindow):
         self._similar: tuple[Selection, int, bool] | None = None
         self.undo_stack: list[Snapshot] = []
         self.redo_stack: list[Snapshot] = []
-        self.fidelity = ""             # the "detail kept" text ("" = being worked out)
+        # "Detail kept" and the other results (core.fidelity_report); {} = being worked out.
+        self.fidelity: dict[str, float] = {}
         self.color_list: ColorListDialog | None = None
         self.color_shift: ColorShiftDialog | None = None
         # Shown in the views, but not (yet) part of the project:
@@ -267,15 +268,8 @@ class MainWindow(QMainWindow):
         self.root.addLayout(self.body, 1)
 
     def _build_status_bar(self) -> None:
-        """A bar along the window's bottom edge. The text is centered
-        vertically, and the bar grows if a long message wraps."""
-        self.status_bar = QFrame()
-        self.status_bar.setProperty("bar", "status")
-        self.status_row = QHBoxLayout(self.status_bar)
-        self.status = W.label("", "status")
-        self.status.setWordWrap(True)
-        self.status_row.addWidget(self.status)
-        self.root.addWidget(self.status_bar)
+        self.status = W.StatusBar()
+        self.root.addWidget(self.status)
 
     def _on_sidebar_dragged(self, _pos: int, _index: int) -> None:
         self.prefs.sidebar_width = self.sidebar.width()
@@ -376,8 +370,7 @@ class MainWindow(QMainWindow):
         self.splitter.setHandleWidth(m.px(22))
         for b in self.tab_buttons.values():      # the design's soft shadow to the right
             W.add_shadow(b, m, "#26000000", dx=3, dy=0)
-        self.status_row.setContentsMargins(gap, m.px(4), gap, m.px(4))
-        self.status_bar.setMinimumHeight(m.status_h)
+        self.status.apply_theme(m)
         self.side_col.setContentsMargins(0, 0, m.px(5), 0)    # scrollbar clear of the edge
         self.sidebar.apply_theme()
         self.sidebar_corners.set_look(pal.window, m)
@@ -432,23 +425,67 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------- status --
 
     def set_status(self, text: str) -> None:
-        self.status.setText(text)
+        """Show a message in the status bar, until the next :meth:`show_status`."""
+        self.status.show_message(text)
 
-    def _status_text(self) -> str:
+    def show_status(self) -> None:
         """What the status bar says when there's nothing special to report."""
-        p = self.project
-        if p is None:
-            return "Import an image to start (File > Import image, or Ctrl+O)."
+        if self.project is None:
+            self.set_status("Import an image to start (File > Import image, or Ctrl+O).")
+        else:
+            self.status.show_pills(self._status_pills(self.project))
+
+    def _status_pills(self, p: ColorMaskProject) -> list[tuple[str, str]]:
+        """The (text, tooltip) of each pill: about the selected color if it's
+        just one, else about the image and the result."""
         if len(self.selection.colors) == 1 and not self.selection.channels:
             ci = next(iter(self.selection.colors))
-            n = int(p.counts[ci])
             code, alpha, _average = swatch_info(p, np.array([ci]))
-            return (f"{code}   {n:,} pixels ({n / max(1, p.total_counted):.2%})   |   "
-                    + (f"{alpha}   |   " if alpha else "") +
-                    f"{palette.SLOT_NAMES[p.group_slot[int(p.labels[ci])]]} channel")
-        name = p.source_path.name if p.source_path else "image"
-        return (f"{name}   {p.width}\u00d7{p.height}, {len(p.colors):,} colors, "
-                f"{p.num_groups} channels   |   {self.fidelity or 'measuring the detail...'}")
+            slot = palette.SLOT_NAMES[p.group_slot[int(p.labels[ci])]]
+            pills = [(code, "The selected color, as it is in your texture."),
+                     (W.pixels_text(int(p.counts[ci]), p.total_counted),
+                      "How many pixels have this color, and their share of all pixels that count.")]
+            if alpha:
+                pills.append((alpha, "How solid this color is on average (100% = solid).\n"
+                                     "In brackets: the range, if its pixels differ."))
+            return pills + [(f"{slot} channel", "The channel this color belongs to.")]
+
+        total = p.width * p.height
+        size_tip = "Width \u00d7 height, and all pixels of the image, including transparent ones."
+        if p.total_counted < total:
+            size_tip += (f"\n{p.total_counted:,} of them count. The others have less alpha "
+                         "than the cutoff.")
+        compared = ("\nCompares your texture with the Reconstruction in the channels' original "
+                    "colors.\nPicked colors and Color Shift don't change it.")
+        f = self.fidelity
+
+        def result(name: str, key: str, style: str) -> str:
+            return f"{name} {format(f[key], style) if f else '...'}"
+        return [
+            (p.source_path.name if p.source_path else "image",
+             f"The image you imported:\n{p.source_path}" if p.source_path else
+             "The image you imported."),
+            (f"{p.width}\u00d7{p.height} ({total:,} pixel{'s' * (total != 1)})", size_tip),
+            (f"{len(p.colors):,} color{'s' * (len(p.colors) != 1)}",
+             "How many different colors the image has,\n"
+             "including those only in transparent pixels."),
+            (f"{p.num_groups} channel{'s' * (p.num_groups != 1)}",
+             f"How many channels the mask uses now ({MAX_GROUPS} at most)."),
+            (result("Detail kept", "edges_kept", ".1%"),
+             "Of all neighboring pixels that differ in your texture, how many are still in\n"
+             "different channels. Higher keeps more grain, borders and scratches.\n"
+             "Invisible differences count too, so a noisy texture can score low and still\n"
+             "look good. A lower Detail setting usually raises it." + compared),
+            (result("Contrast", "contrast_kept", ".1%"),
+             "How strong the differences between neighboring pixels are, compared to your\n"
+             "texture. 100% is the same overall, lower looks flatter, higher looks harsher."
+             + compared),
+            (result("Color error", "mean_delta_e", ".2f"),
+             "How far a pixel's color is from your texture on average (\u0394E).\n"
+             "0 is identical, and below about 1 you can't see it." + compared),
+            (result("95% under", "p95_delta_e", ".2f"),
+             "95% of the pixels have a smaller color error than this.\n"
+             "Much higher than the average means some areas are clearly off." + compared)]
 
     def _update_fidelity(self) -> None:
         """Work out the "detail kept" numbers and how see-through each color
@@ -458,22 +495,23 @@ class MainWindow(QMainWindow):
         if p is None:
             return
         if p.fidelity_is_quick and p.color_alpha_is_quick:
-            self.fidelity = p.fidelity_text()
+            self.fidelity = p.fidelity_report()
             return
-        self.fidelity = ""
+        self.fidelity = {}
         if self.stats.busy:                      # _fidelity_done starts the next round
             return
         copy = p.detached()
 
-        def work() -> str:
+        def work() -> dict[str, float]:
             copy.color_alpha()
-            return copy.fidelity_text()
-        self.stats.run(work, lambda text: self._fidelity_done(p, copy, text), lambda _exc: None)
+            return copy.fidelity_report()
+        self.stats.run(work, lambda report: self._fidelity_done(p, copy, report), lambda _exc: None)
 
-    def _fidelity_done(self, p: ColorMaskProject, copy: ColorMaskProject, text: str) -> None:
+    def _fidelity_done(self, p: ColorMaskProject, copy: ColorMaskProject,
+                       report: dict[str, float]) -> None:
         if p is self.project and np.array_equal(p.labels, copy.labels) and \
                 p.counted_mask is copy.counted_mask:
-            self.fidelity = text
+            self.fidelity = report
             p.adopt_caches(copy)
             if p.is_see_through:                 # now the swatches can show it
                 self.channels.show_alpha()
@@ -483,8 +521,8 @@ class MainWindow(QMainWindow):
             if p is self.project:
                 p.adopt_caches(copy)
             self._update_fidelity()
-        if "measuring" in self.status.text():    # don't replace another message
-            self.set_status(self._status_text())
+        if self.status.has_pills():              # don't replace a message
+            self.show_status()
 
     def _on_busy(self, busy: bool) -> None:
         """While a job changes the project, nothing else may: disable controls."""
@@ -529,7 +567,7 @@ class MainWindow(QMainWindow):
     def _job_failed(self, what: str):
         def handler(exc: Exception) -> None:
             inform(self, APP_NAME, f"{what} failed:\n{exc}")
-            self.set_status(self._status_text())
+            self.show_status()
         return handler
 
     # ------------------------------------------------------------ refresh --
@@ -940,14 +978,14 @@ class MainWindow(QMainWindow):
             self.color_list.set_selection(self.selection)
         text = ""
         if p is not None and self.selection:
-            share = p.counts[self.selection.lit(p.labels)].sum() / max(1, p.total_counted)
-            text = f"{self.selection.describe()}, {share:.1%} of pixels"
+            n = int(p.counts[self.selection.lit(p.labels)].sum())
+            text = f"{self.selection.describe()}, {W.pixels_text(n, p.total_counted)}"
         self.viewport.show_selection(text, can_merge=len(self.selection.channels) > 1)
         if p is not None and self._shift_open() and self.color_shift is not None:
             self.color_shift.show_channels(p, self._shift_targets())
             self._update_shift()
         self._update_overlay()
-        self.set_status(self._status_text())
+        self.show_status()
 
     def _selected_colors(self) -> np.ndarray:
         """Every color that's selected, by itself or through its channel."""

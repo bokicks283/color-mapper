@@ -304,7 +304,13 @@ def test_sidebar_has_limits(opened):
 
 
 def test_status_text_is_centered_in_its_bar(opened):
-    bar, text = opened.status_bar, opened.status
+    bar = opened.status
+    assert bar.has_pills()
+    for pill in bar.pills:
+        above = pill.mapTo(bar, pill.rect().topLeft()).y()
+        assert abs(above - (bar.height() - above - pill.height())) <= 1
+    bar.show_message("Saved")
+    text = bar.message
     above, below = text.y(), bar.height() - text.y() - text.height()
     assert abs(above - below) <= 1
     assert bar.width() == opened.width()

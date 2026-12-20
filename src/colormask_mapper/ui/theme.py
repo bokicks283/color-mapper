@@ -150,7 +150,11 @@ class Metrics:
 
     @property
     def status_h(self) -> int:        # status bar (at least)
-        return max(self.px(36), round(self.pt(15) * 1.8))
+        return max(self.px(36), round(self.pt(15) * 1.8), self.info_h + self.px(8))
+
+    @property
+    def info_h(self) -> int:          # the pills in the status bar
+        return max(self.px(24), round(self.pt(13) * 1.5))
 
     # -- channel card: two columns above a swatch tray --
     @property
@@ -249,7 +253,8 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     """The whole app's QSS for palette ``p`` at sizes ``m``.
 
     Selectors used (set as dynamic properties by widgets.py):
-      ``pill``      rounded buttons: "dark" (normal), "small" (in cards), "flat" (title bar)
+      ``pill``      rounded buttons: "dark" (normal), "small" (in cards), "flat" (title bar),
+                    "group" (a label with its control), "info" (status bar)
       ``tab``       the viewport's toggle tabs
       ``card``      rounded frames: "dark" (normal), "selected", "dialog", and the
                     pills inside a card: "name", "coverage", "tray"
@@ -336,6 +341,12 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     }}
     QFrame[pill="group"] QToolButton:hover {{ background: {p.button}; color: {p.button_text}; }}
     QFrame[pill="group"] QToolButton:disabled {{ color: {p.muted}; }}
+
+    /* status bar: something to read, not to click, so it never lights up */
+    QLabel[pill="info"] {{
+        background: {p.window}; color: {p.text}; border-radius: {m.info_h // 2}px;
+        min-height: {m.info_h}px; max-height: {m.info_h}px; padding: 0 {m.px(11)}px;
+    }}
 
     /* ---- slider: track with a round handle ---- */
     QSlider {{ min-height: {m.slider_handle + 4}px; background: transparent; }}

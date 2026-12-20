@@ -30,7 +30,7 @@ from PySide6.QtGui import (QColor, QEnterEvent, QFont, QFontMetrics, QIcon, QMou
                            QPainterPath, QPen, QPixmap, QResizeEvent)
 from PySide6.QtWidgets import (QAbstractScrollArea, QCheckBox, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
                                QLayout, QLayoutItem, QMenu, QPushButton, QScrollArea, QSizePolicy,
-                               QSlider, QSplitter, QSplitterHandle, QToolButton, QWidget)
+                               QSlider, QSplitter, QSplitterHandle, QToolButton, QVBoxLayout, QWidget)
 
 from . import theme
 from .theme import FONT_UI, Metrics
@@ -68,6 +68,11 @@ def set_available(widget: QWidget, on: bool, why: str = "") -> None:
         widget.setProperty("tip", base)
     widget.setEnabled(on)
     widget.setToolTip(base if on or not why else f"{base}\n({why})")
+
+
+def pixels_text(n: int, total: int) -> str:
+    """``93,412 pixels (8.91%)``"""
+    return f"{n:,} pixel{'s' * (n != 1)} ({n / max(1, total):.2%})"
 
 
 def alpha_text(average: int, low: int, high: int) -> str:
@@ -451,6 +456,63 @@ class PillGroup(QFrame):
 
     def set_margins(self, metrics: Metrics) -> None:
         self.row.setContentsMargins(metrics.px(14), 0, metrics.px(14), 0)
+
+
+class StatusBar(QFrame):
+    """The bar along the window's bottom edge. It shows either a message, or
+    one small pill per piece of information. Hovering a pill explains it.
+
+    Pills that don't fit on one line wrap, and the bar grows.
+    """
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setProperty("bar", "status")
+        self.message = label("", "status")
+        self.message.setWordWrap(True)
+        self.pill_host = QWidget()
+        self.flow = FlowLayout(self.pill_host)
+        self.pills: list[QLabel] = []            # created once, then reused
+        self.row = QVBoxLayout(self)
+        self.row.addWidget(self.message)
+        self.row.addWidget(self.pill_host)
+        self.pill_host.hide()
+
+    def apply_theme(self, m: Metrics) -> None:
+        self.row.setContentsMargins(m.px(24), m.px(4), m.px(24), m.px(4))
+        self.flow.setSpacing(m.px(6))
+        space = (m.status_h - m.info_h) // 2 - m.px(4)       # one line of pills is centered
+        self.pill_host.setContentsMargins(0, space, 0, space)
+        self.setMinimumHeight(m.status_h)
+
+    def show_message(self, text: str) -> None:
+        self.message.setText(text)
+        self.pill_host.hide()
+        self.message.show()
+
+    def show_pills(self, infos: list[tuple[str, str]]) -> None:
+        """``infos``: the text and the tooltip of each pill."""
+        while len(self.pills) < len(infos):
+            pill_label = label()
+            pill_label.setProperty("pill", "info")
+            self.pills.append(pill_label)
+            self.flow.addWidget(pill_label)
+        for i, pill_label in enumerate(self.pills):
+            pill_label.setVisible(i < len(infos))
+            if i < len(infos):
+                pill_label.setText(infos[i][0])
+                pill_label.setToolTip(infos[i][1])
+        self.message.hide()
+        self.pill_host.show()
+
+    def has_pills(self) -> bool:
+        return not self.pill_host.isHidden()
+
+    def text(self) -> str:
+        """Everything the bar says right now."""
+        if not self.has_pills():
+            return self.message.text()
+        return "   ".join(p.text() for p in self.pills if not p.isHidden())
 
 
 class Stepper(PillGroup):
