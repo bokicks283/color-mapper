@@ -2,7 +2,7 @@
 
 Version numbers are MAJOR.MINOR.PATCH: the last number goes up for fixes, the middle one for new features.
 
-## 0.3.0 (not released yet)
+## 0.3.0 (2026-12-19)
 
 ### New
 - **New editor**, rebuilt with Qt: dark and light theme, rounded windows and menus, its own title bar, and adjustable text and UI size.

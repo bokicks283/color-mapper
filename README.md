@@ -25,7 +25,7 @@ It's built for Unreal Engine "color map" materials that blend 8 colors from a ma
 
 Prefer the terminal? `ColorMaskMapper.exe texture.png -o out` does it in one line.
 
-> This page describes version 0.3.0, which isn't released yet. The [changelog](CHANGELOG.md) lists what each released version has.
+The [changelog](CHANGELOG.md) lists what's new in each version.
 
 ## Guides
 
