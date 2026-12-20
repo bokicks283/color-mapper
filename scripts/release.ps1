@@ -7,7 +7,9 @@
     release on startup and offers to update itself when it's newer than
     the version they run. This script produces exactly such a release:
 
-      1. Checks the git working tree is clean (so the release = a commit).
+      1. Checks that the version can follow the last release (semantic
+         versioning), and that the git working tree is clean (so the
+         release = a commit).
       2. Writes the new version into src/colormask_mapper/__init__.py.
       3. Runs the test suite. Any failure aborts the release.
       4. Builds dist\ColorMaskMapper.exe, and a .sha256 file with its checksum.
@@ -22,7 +24,9 @@
     question is intended.
 
 .PARAMETER Version
-    The new version, MAJOR.MINOR.PATCH, e.g. 1.2.0.
+    The new version, MAJOR.MINOR.PATCH, e.g. 1.2.0. It must be the next
+    patch, minor or major version after the last release.
+    docs/PUBLISHING.md explains which one to choose.
 
 .PARAMETER Yes
     Publish without asking. Use only when the decision to publish was
@@ -36,7 +40,9 @@
 #>
 param(
     [Parameter(Mandatory = $true)]
-    [ValidatePattern('^\d+\.\d+\.\d+$')]   # rejects anything that isn't X.Y.Z
+    # Rejects anything that isn't X.Y.Z. Semantic versioning forbids leading
+    # zeros, such as 1.02.0.
+    [ValidatePattern('^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$')]
     [string]$Version,
 
     # A [switch] is a true/false flag: present = true, absent = false.
@@ -75,6 +81,22 @@ function Invoke-Checked {
 Push-Location $RepoRoot
 try {
     # --- 1. sanity checks -------------------------------------------------
+    # The new version must follow the last release directly: raise one number
+    # by one and set the ones after it to 0. That catches typos (0.5.0 after
+    # 0.3.0) and lower numbers, which the app would never offer as an update.
+    # [version] compares number by number, so 0.10.0 is higher than 0.9.0.
+    $last = git tag --list "v*" | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } |
+        ForEach-Object { [version]$_.Substring(1) } | Sort-Object | Select-Object -Last 1
+    if ($last) {
+        $allowed = @(
+            "$($last.Major).$($last.Minor).$($last.Build + 1)"   # patch (.NET calls it Build)
+            "$($last.Major).$($last.Minor + 1).0"                # minor
+            "$($last.Major + 1).0.0"                             # major
+        )
+        if ($allowed -notcontains $Version) {
+            throw "$Version can't follow $last. Use $($allowed[0]) (only fixes), $($allowed[1]) (new features) or $($allowed[2]) (major). See docs/PUBLISHING.md."
+        }
+    }
     if (git status --porcelain) {
         throw "Working tree has uncommitted changes. Commit or stash them first."
     }

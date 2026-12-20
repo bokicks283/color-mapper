@@ -855,6 +855,11 @@ class ColorMaskProject:
     def _view_alpha(self) -> np.ndarray:
         return view_alpha_table(self.settings.alpha_mode, self.alpha_edits)
 
+    def alpha_at_pixel(self, x: int, y: int) -> int:
+        """How solid the pixel at (x, y) looks in the views (0-255)."""
+        table, alpha = self._view_alpha(), self.rgba[y, x, 3]
+        return int(table[alpha] if table.ndim == 1 else table[self.group_at_pixel(x, y), alpha])
+
     @property
     def is_see_through(self) -> bool:
         """Does any pixel look (partly) transparent?"""

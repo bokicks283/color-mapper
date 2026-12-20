@@ -46,6 +46,7 @@ Where things are in the code, how they work together, and where to add something
 | `render.py` | draws the view images and the dimming, in the background |
 | `color_list.py` | the window with all colors |
 | `color_tools.py` | color picker, Color Shift and the Alpha panel |
+| `dropper.py` | the color dropper of the picker: a see-through window over the Original view |
 | `dialogs.py` | the frame of all our windows, messages, and Export |
 | `preferences.py` | the saved preferences and their window |
 | `update_dialog.py` | the download progress window |
@@ -152,6 +153,7 @@ Slow work would freeze the window, so it runs on other threads. The main window 
 | `test_ui_round3b.py` | toolbars, tooltips, all colors, dragging channels, transparency, color codes, export names |
 | `test_ui_round4.py` | status bar, layout of the views, dragging tabs, tools on the views |
 | `test_ui_round5.py` | rounded tooltips, letters on the badges, the channel count in the sidebar |
+| `test_ui_dropper.py` | the color dropper |
 | `test_ui_tools.py` | picker, Color Shift, alpha, export, project files |
 
 Tests use images generated in code. **Never add real game textures to the repository.**

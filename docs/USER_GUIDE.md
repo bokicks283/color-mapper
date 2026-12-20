@@ -163,6 +163,13 @@ Every channel starts with the average of its original colors. If you change that
 
 ![The color picker](images/color_picker.png)
 
+**A color from your texture:** click the dropper beside the color code, then click a spot in the Original view. The color under the mouse shows next to it.
+
+- The dropper turns the Original view on if it's off, and moves the color window aside if it's in the way.
+- You can click as often as you like and watch the Reconstruction view. The mouse wheel zooms, middle-drag or Shift+drag pans.
+- It takes the exact color of one pixel, not an average, and leaves the opacity as it is. Fully transparent pixels can't be picked.
+- **Esc** or another click on the dropper puts it away. **OK** keeps the color.
+
 **Opacity** makes a channel's color see-through. It becomes the last two digits of the color code, the way Unreal writes it (`B6413166` = 40%), and shows in the Reconstruction view on top of the texture's own alpha. How to use it in a material is in the [Unreal guide](UNREAL_GUIDE.md#transparency).
 
 **One or more channels:** click **Color Shift** on the Reconstruction view, or in the **Edit** menu.
