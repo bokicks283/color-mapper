@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QAbstractScrollArea, QFrame, QHBoxLayout, QLineEdi
 from ..core import ColorMaskProject
 from . import theme
 from . import widgets as W
-from .channel_panel import badge_icon, slot_title, swatch_info
+from .channel_panel import all_badge_icon, badge_icon, slot_title, swatch_info
 from .dialogs import AppDialog
 from .selection import Selection
 
@@ -242,7 +242,8 @@ class ColorListDialog(AppDialog):
         slots = [project.group_slot[o] for o in project.order]
         self.which.set_items([ALL_TEXT, *(slot_title(s) for s in slots)],
                              ALL_TEXT if g == ALL else slot_title(project.group_slot[g]),
-                             {slot_title(s): badge_icon(s) for s in slots})
+                             {ALL_TEXT: all_badge_icon(),
+                              **{slot_title(s): badge_icon(s) for s in slots}})
         self._show_channel()
 
     def _show_channel(self) -> None:

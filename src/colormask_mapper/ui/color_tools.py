@@ -14,14 +14,16 @@ makes it an edit, so Cancel simply drops the preview.
 from __future__ import annotations
 
 import colorsys
+from collections.abc import Sequence
+from dataclasses import asdict
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import (QColor, QLinearGradient, QMouseEvent, QPainter, QPainterPath,
+from PySide6.QtGui import (QColor, QHideEvent, QLinearGradient, QMouseEvent, QPainter, QPainterPath,
                            QPaintEvent, QPen)
 from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
 from .. import palette
-from ..core import ColorMaskProject, Settings
+from ..core import NO_ALPHA_EDIT, AlphaEdit, ColorMaskProject
 from ..palette import ColorShift
 from . import theme
 from . import widgets as W
@@ -38,6 +40,55 @@ def line_up(sliders: list[W.LabeledSlider]) -> None:
         width = max(w.sizeHint().width() for w in parts)
         for w in parts:
             w.setMinimumWidth(width + (10 if i else 0))     # ("-100" is wider than "0")
+
+
+class ChannelBadges(QWidget):
+    """The row of channel letters in Color Shift and Alpha edits: which
+    channels the tool changes. Plus an "All" button.
+
+    It only shows and reports. The choice itself is the main window's channel
+    selection, so selecting cards there does the same as clicking here.
+    Nothing selected means "all channels".
+    """
+
+    channelToggled = Signal(int)
+    allClicked = Signal()
+
+    def __init__(self, all_tip: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.row = QHBoxLayout(self)
+        self.row.setContentsMargins(0, 0, 0, 0)
+        self.all_button = W.pill("All", checkable=True, tooltip=all_tip)
+        self.all_button.setAutoDefault(False)
+        self.all_button.clicked.connect(lambda: self.allClicked.emit())
+        self.dots: list[W.ColorDot] = []
+
+    def show_channels(self, project: ColorMaskProject, on: Sequence[int]) -> None:
+        """Show the badges, with the channels ``on`` lit. (Rebuilt each time:
+        the channels can change while the window is open.)"""
+        pal, m = theme.current()
+        self.row.setSpacing(m.px(6))
+        while self.row.count():
+            item = self.row.takeAt(0)
+            w = item.widget() if item else None
+            if w is not None and w is not self.all_button:
+                w.hide()
+                w.deleteLater()
+        self.dots = []
+        for g in project.order:
+            slot = project.group_slot[g]
+            lit = g in on
+            dot = W.ColorDot(BADGE[slot] if lit else pal.button_hi, m.px(34), slot,
+                             letter_color(slot) if lit else pal.muted,
+                             font_family=FONT_LETTER)
+            dot.set_outline(pal.accent if lit else None)
+            dot.setToolTip(f"{slot_title(slot)}: click to turn on or off")
+            dot.clicked.connect(lambda _mods, g=g: self.channelToggled.emit(g))
+            self.dots.append(dot)
+            self.row.addWidget(dot)
+        self.row.addStretch(1)
+        self.row.addWidget(self.all_button)
+        self.all_button.setChecked(len(on) == project.num_groups)
 
 
 # ---------------------------------------------------------------------------
@@ -256,28 +307,16 @@ class ColorPicker(AppDialog):
 # ---------------------------------------------------------------------------
 
 class ColorShiftDialog(AppDialog):
-    """Adjust several channels' colors together.
-
-    The row of badges shows which channels are affected. It's the main
-    window's own channel selection, so selecting cards or pixels there does
-    the same as clicking here. Nothing selected means "all channels".
-    """
+    """Adjust the colors of the channels lit in ``badges`` together."""
 
     changed = Signal()                   # a slider or the tint moved
-    channelToggled = Signal(int)
-    allClicked = Signal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__("Color Shift", parent)
         m = theme.current()[1]
         self.tint: palette.RGB = (255, 120, 40)
 
-        self.badges = QHBoxLayout()
-        self.badges.setSpacing(m.px(6))
-        self.all_button = W.pill("All", checkable=True, tooltip="Shift every channel")
-        self.all_button.setAutoDefault(False)
-        self.all_button.clicked.connect(lambda: self.allClicked.emit())
-        self._dots: list[W.ColorDot] = []
+        self.badges = ChannelBadges("Shift every channel")
 
         tint_row = QHBoxLayout()
         tint_row.setSpacing(m.px(10))
@@ -299,7 +338,7 @@ class ColorShiftDialog(AppDialog):
         tint_row.addWidget(self.tint_dot)
 
         self.body.addWidget(W.label("Channels to shift"))
-        self.body.addLayout(self.badges)
+        self.body.addWidget(self.badges)
         self.body.addLayout(tint_row)
         for s in self.sliders[1:]:
             self.body.addWidget(s)
@@ -317,32 +356,6 @@ class ColorShiftDialog(AppDialog):
         for s in self.sliders:
             s.setValue(0)
         self.changed.emit()
-
-    def show_channels(self, project: ColorMaskProject, on: list[int]) -> None:
-        """Show the badges, with the channels ``on`` lit. (Rebuilt each time:
-        the channels can change while this window is open.)"""
-        pal, m = theme.current()
-        while self.badges.count():
-            item = self.badges.takeAt(0)
-            w = item.widget() if item else None
-            if w is not None and w is not self.all_button:
-                w.hide()
-                w.deleteLater()
-        self._dots = []
-        for g in project.order:
-            slot = project.group_slot[g]
-            lit = g in on
-            dot = W.ColorDot(BADGE[slot] if lit else pal.button_hi, m.px(34), slot,
-                             letter_color(slot) if lit else pal.muted,
-                             font_family=FONT_LETTER)
-            dot.set_outline(pal.accent if lit else None)
-            dot.setToolTip(f"{slot_title(slot)}: click to turn on or off")
-            dot.clicked.connect(lambda _mods, g=g: self.channelToggled.emit(g))
-            self._dots.append(dot)
-            self.badges.addWidget(dot)
-        self.badges.addStretch(1)
-        self.badges.addWidget(self.all_button)
-        self.all_button.setChecked(len(on) == project.num_groups)
 
     def _pick_tint(self) -> None:
         before = self.tint
@@ -365,16 +378,26 @@ class ColorShiftDialog(AppDialog):
 # ---------------------------------------------------------------------------
 
 class AlphaPanel(QWidget):
-    """A small rounded panel that closes when you click elsewhere."""
+    """Change the transparency of the channels lit in ``badges``. A small
+    rounded panel that closes when you click elsewhere.
 
-    moved = Signal()             # a control moved: preview it
-    committed = Signal()         # let go: make it an edit
+    The signals carry only what was changed, e.g. ``{"strength": 50}``, as
+    keyword arguments of ``ColorMaskProject.set_alpha_edit``. That way the
+    channels keep their own values for the rest.
+    """
+
+    moved = Signal(dict)         # a control moved: preview it
+    committed = Signal(dict)     # let go: make it an edit
+    closed = Signal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint |
                          Qt.WindowType.NoDropShadowWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.column = QVBoxLayout(self)
+        self.badges = ChannelBadges("Edit every channel")
+        self.column.addWidget(W.label("Channels to edit"))
+        self.column.addWidget(self.badges)
         self.strength = W.LabeledSlider("Strength", 200, 1, 100, decimals=0, suffix="%",
                                         tooltip="Multiplies the alpha: 0% is fully transparent")
         self.contrast = W.LabeledSlider("Contrast", 100, 1, 0, decimals=0, minimum=-100,
@@ -382,17 +405,17 @@ class AlphaPanel(QWidget):
                                                 "transparent, or (below 0) towards the middle")
         self.sliders = [self.strength, self.contrast]
         self.invert = W.Toggle("Invert", tooltip="Swap transparent and solid")
-        self.reset_button = W.pill("Reset", tooltip="Back to the image's own transparency")
+        self.reset_button = W.pill("Reset", tooltip="Back to the image's own transparency,\nfor the lit channels")
         self.reset_button.clicked.connect(self._reset)
-        for s in self.sliders:
+        for name, s in (("strength", self.strength), ("contrast", self.contrast)):
             self.column.addWidget(s)
-            s.moved.connect(lambda _v: self.moved.emit())
-            s.committed.connect(lambda _v: self.committed.emit())
+            s.moved.connect(lambda v, n=name: self.moved.emit({n: round(v)}))
+            s.committed.connect(lambda v, n=name: self.committed.emit({n: round(v)}))
         bottom = QHBoxLayout()
         bottom.addWidget(self.invert, 1)
         bottom.addWidget(self.reset_button)
         self.column.addLayout(bottom)
-        self.invert.toggled.connect(lambda _on: self.committed.emit())
+        self.invert.toggled.connect(lambda on: self.committed.emit({"invert": on}))
         self.apply_theme()
 
     def apply_theme(self) -> None:
@@ -402,24 +425,36 @@ class AlphaPanel(QWidget):
         self.column.setSpacing(m.px(10))
         for s in self.sliders:
             s.set_margins(m)
+            s.show_mixed()                       # the widest text: make room for it
         line_up(self.sliders)
+        for s in self.sliders:
+            s.setValue(s.value())
         self.setMinimumWidth(m.px(330))
 
-    def values(self) -> dict:
-        """As keyword arguments of ``ColorMaskProject.set_alpha_options``."""
-        return {"strength": round(self.strength.value()), "contrast": round(self.contrast.value()),
-                "invert": self.invert.isChecked()}
+    def show_edits(self, project: ColorMaskProject, on: Sequence[int]) -> None:
+        """Show the values of the channels ``on``, and light their badges."""
+        self.badges.show_channels(project, on)
+        edits = [project.alpha_edits[g] for g in on] or [NO_ALPHA_EDIT]
+        first = edits[0]
 
-    def show_settings(self, s: Settings) -> None:
-        self.strength.setValue(s.alpha_strength)
-        self.contrast.setValue(s.alpha_contrast)
-        self.invert.blockSignals(True)
-        self.invert.setChecked(s.alpha_invert)
+        def differ(name: str) -> bool:
+            return len({getattr(e, name) for e in edits}) > 1
+        for slider, name in ((self.strength, "strength"), (self.contrast, "contrast")):
+            slider.setValue(getattr(first, name))
+            if differ(name):
+                slider.show_mixed()
+        mixed = differ("invert")
+        self.invert.setText("Invert (mixed)" if mixed else "Invert")
+        self.invert.blockSignals(True)           # (only a click is an edit)
+        self.invert.setChecked(first.invert and not mixed)
         self.invert.blockSignals(False)
 
     def _reset(self) -> None:
-        self.show_settings(Settings())
-        self.committed.emit()
+        self.committed.emit(asdict(AlphaEdit()))
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        super().hideEvent(event)
+        self.closed.emit()
 
     def paintEvent(self, event: QPaintEvent) -> None:
         pal, m = theme.current()

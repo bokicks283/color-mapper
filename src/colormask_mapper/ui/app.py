@@ -18,6 +18,7 @@ from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import QApplication
 
 from .. import APP_NAME
+from .widgets import RoundToolTips
 
 FONT_DIR = Path(__file__).resolve().parent / "fonts"
 
@@ -51,6 +52,7 @@ def make_app(argv: list[str] | None = None) -> QApplication:
     app.setOrganizationName("ColorMaskMapper")
     app.setStyle("Fusion")    # a neutral base style that follows our stylesheet closely
     load_fonts()
+    app.installEventFilter(RoundToolTips(app))
     return app
 
 

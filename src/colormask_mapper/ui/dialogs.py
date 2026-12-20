@@ -20,8 +20,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPaintEvent
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QKeyEvent, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import (QDialog, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSizeGrip, QVBoxLayout, QWidget)
 
@@ -44,6 +44,13 @@ class DialogBar(QWidget):
         self.close_button.clicked.connect(dialog.reject)
         self.row.addWidget(self.title, 1)
         self.row.addWidget(self.close_button)
+
+    def set_icon(self, icon: QIcon) -> None:
+        """Show a picture before the title."""
+        size = theme.current()[1].px(28)
+        picture = QLabel()
+        picture.setPixmap(icon.pixmap(QSize(size, size), self.devicePixelRatioF()))
+        self.row.insertWidget(0, picture)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() != Qt.MouseButton.LeftButton:

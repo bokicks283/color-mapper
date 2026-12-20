@@ -13,6 +13,7 @@ from colormask_mapper import palette
 from colormask_mapper.ui import main_window
 from colormask_mapper.ui.color_tools import ColorPicker
 from colormask_mapper.ui.dialogs import ExportDialog
+from colormask_mapper.ui.render import DIM
 from conftest import TWELVE, make_stripes
 from test_ui_selection import click_pixel, open_window, stripe, wait_idle
 
@@ -94,13 +95,16 @@ def test_shift_only_the_chosen_channels(win, qtbot):
     win._on_channel_clicked(1, Qt.KeyboardModifier.NoModifier)
     win.show_color_shift()
     d = win.color_shift
-    assert d is not None and not d.all_button.isChecked()
-    d._dots[3].clicked.emit(None)                         # in the window
+    assert d is not None and not d.badges.all_button.isChecked()
+    d.badges.dots[3].clicked.emit(None)                         # in the window
     win._on_channel_clicked(4, SHIFT)                     # or in the panel
-    assert win._shift_targets() == [1, 3, 4]
+    assert win._targets() == [1, 3, 4]
     d.brightness.slider.setValue(-50)
     wait_idle(qtbot, win)
-    assert win.viewport.panes["Original"].view.overlay.pixmap().isNull()     # no dimming
+    overlay = win.viewport.panes["Original"].view.overlay.pixmap().toImage()
+    for i in range(12):                                   # the other channels stay dimmed
+        chosen = p.group_at_pixel(stripe(i), 3) in (1, 3, 4)
+        assert (overlay.pixelColor(stripe(i), 3).alpha() == DIM) == (not chosen)
     assert [p.output_rgb(g) for g in range(p.num_groups)] == before
     win._on_channel_clicked(4, SHIFT)                     # take one out again
     assert set(win.preview_colors) <= {1, 3}
@@ -116,10 +120,11 @@ def test_shift_all_and_cancel(win, qtbot):
     p = win.project
     win.show_color_shift()
     d = win.color_shift
-    assert d is not None and d.all_button.isChecked() and len(win._shift_targets()) == p.num_groups
+    assert d is not None and d.badges.all_button.isChecked() and len(win._targets()) == p.num_groups
     d.strength.slider.setValue(100)                       # everything becomes the tint
     assert set(win.preview_colors.values()) == {(*d.tint, 255)}
     wait_idle(qtbot, win)
+    assert win.viewport.panes["Original"].view.overlay.pixmap().isNull()     # all: nothing to dim
     assert rgb(shown(win, stripe(2))) == d.tint
     d.reject()
     wait_idle(qtbot, win)
@@ -133,7 +138,7 @@ def test_shift_survives_edits_made_meanwhile(win):
     assert d is not None
     d.strength.slider.setValue(50)
     win._merge([0, 1])
-    assert len(d._dots) == win.project.num_groups
+    assert len(d.badges.dots) == win.project.num_groups
     assert max(win.preview_colors) < win.project.num_groups
     click_pixel(win, stripe(4))                           # Original pixels pick the channel here
     assert win.selection.channels == [win.project.group_at_pixel(stripe(4), 3)]
@@ -149,9 +154,9 @@ def test_alpha_panel(win, qtbot):
     panel.strength.slider.setSliderDown(True)             # dragging: preview only
     panel.strength.slider.setValue(50)
     wait_idle(qtbot, win)
-    assert shown(win, 3, "Original").alpha() == 50 and p.settings.alpha_strength == 100
+    assert shown(win, 3, "Original").alpha() == 50 and not p.alpha_edited
     panel.strength.slider.setSliderDown(False)
-    assert p.settings.alpha_strength == 50 and len(win.undo_stack) == 1
+    assert {e.strength for e in p.alpha_edits} == {50} and len(win.undo_stack) == 1
     assert win.view_tools.alpha_button.text() == "Alpha edits*"
     panel.invert.click()
     wait_idle(qtbot, win)
@@ -160,9 +165,9 @@ def test_alpha_panel(win, qtbot):
     win.view_tools.cutoff.slider.setValue(90)                    # the cutoff uses the edited alpha
     assert p.total_counted != coverage
     panel.reset_button.click()
-    assert not p.settings.alpha_edited and p.settings.alpha_threshold == 90
+    assert not p.alpha_edited and p.settings.alpha_threshold == 90
     win.undo()
-    assert p.settings.alpha_invert and panel.invert.isChecked()
+    assert all(e.invert for e in p.alpha_edits) and panel.invert.isChecked()
 
 
 # ------------------------------------------------------------ export ------

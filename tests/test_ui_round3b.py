@@ -63,7 +63,7 @@ def test_toolbar_wraps_by_group(win, qtbot, ui):
 
 def test_tools_do_their_edit(win, qtbot):
     p, t = win.project, win.view_tools
-    t.k_stepper.minus.click()
+    win.k_stepper.minus.click()
     wait_idle(qtbot, win)
     assert p.num_groups == 7
     t.detail.slider.setValue(5)
@@ -157,7 +157,7 @@ def test_channel_dropdown_shows_the_badges(win, monkeypatch):
     win.show_color_list(0)
     win.color_list.which.click()
     names = [palette.SLOT_NAMES[s] for s in win.project.group_slot]
-    assert entries == [(ALL_TEXT, True)] + [(n, False) for n in names]
+    assert entries == [(ALL_TEXT, False)] + [(n, False) for n in names]
 
 
 @pytest.mark.parametrize("text", ["B64131", "#b64131", "B64131FF", "#B6413180", "413", "1"])
@@ -212,7 +212,7 @@ def test_drag_reorders(win, qtbot, tmp_path):
     assert (p.render_mask().tobytes(), p.colors_text(), p.colors_report()) == before
     win.show_color_shift()
     slots = [palette.SLOT_NAMES[p.group_slot[g]] for g in p.order]
-    assert [d.toolTip().split(":")[0] for d in win.color_shift._dots] == slots
+    assert [d.toolTip().split(":")[0] for d in win.color_shift.badges.dots] == slots
 
 
 def test_drag_shows_a_line_and_esc_cancels(win, qtbot):

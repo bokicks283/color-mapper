@@ -21,7 +21,8 @@ import numpy as np
 from PySide6.QtGui import QImage
 
 from .. import palette
-from ..core import ColorMaskProject, Settings, fade_table
+from ..core import (AlphaEdit, ColorMaskProject, fade_table, look_up_alpha, mask_alpha_table,
+                    looks_see_through, view_alpha_table)
 from .viewport import array_to_qimage
 
 DIM = 175       # how strongly unselected pixels fade (0-255)
@@ -40,6 +41,8 @@ class RenderInput:
     mask_lut: np.ndarray        # channel -> mask corner color
     recon_lut: np.ndarray       # channel -> output color
     opacity: np.ndarray         # channel -> how solid its output color is (0-255)
+    # Two tables for core.look_up_alpha. They have one row per channel if the
+    # channels' alpha edits differ.
     alpha_table: np.ndarray     # original alpha -> how solid the pixel looks
     mask_alpha: np.ndarray      # original alpha -> alpha in the mask (the Alpha view)
     views: tuple[str, ...]
@@ -47,18 +50,19 @@ class RenderInput:
 
 def render_input(p: ColorMaskProject, views: tuple[str, ...],
                  colors: dict[int, palette.RGBA] | None = None,
-                 settings: Settings | None = None) -> RenderInput:
+                 alpha_edits: list[AlphaEdit] | None = None) -> RenderInput:
     """Collect what :func:`render_views` needs. ``colors`` (channel -> output
-    color and opacity) and ``settings`` (for the alpha edits) replace the
+    color and opacity) and ``alpha_edits`` (one per channel) replace the
     project's own without changing it: that's how live previews work."""
-    s = settings or p.settings
+    mode, edits = p.settings.alpha_mode, alpha_edits or p.alpha_edits
     out = np.array([(colors or {}).get(g) or p.output_rgba(g) for g in range(p.num_groups)],
                    dtype=np.uint8).reshape(-1, 4)
     return RenderInput(
         rgba=p.rgba, inverse=p.inverse, colors=p.colors, labels=p.labels.copy(),
         mask_lut=np.array([palette.SLOT_RGB[k] for k in p.group_slot], dtype=np.uint8),
         recon_lut=out[:, :3], opacity=out[:, 3],
-        alpha_table=s.view_alpha(), mask_alpha=s.mask_alpha(), views=views)
+        alpha_table=view_alpha_table(mode, edits), mask_alpha=mask_alpha_table(mode, edits),
+        views=views)
 
 
 def render_views(r: RenderInput) -> dict[str, QImage]:
@@ -66,7 +70,7 @@ def render_views(r: RenderInput) -> dict[str, QImage]:
     h, w = r.rgba.shape[:2]
     original = r.rgba[..., 3]
     same = np.array_equal(r.alpha_table, np.arange(256))
-    alpha = original if same else r.alpha_table[original]
+    alpha = original if same else look_up_alpha(r.alpha_table, original, r.labels, r.inverse)
     out: dict[str, QImage] = {}
 
     def recolor(lut: np.ndarray, opacity: np.ndarray | None = None) -> QImage:
@@ -85,7 +89,8 @@ def render_views(r: RenderInput) -> dict[str, QImage]:
             img[..., 3] = alpha
         out["Original"] = array_to_qimage(img)
     if "Alpha" in r.views:                       # the alpha itself, as shades of grey
-        grey = r.mask_alpha[original]
+        grey = alpha if np.array_equal(r.mask_alpha, r.alpha_table) else \
+            look_up_alpha(r.mask_alpha, original, r.labels, r.inverse)
         out["Alpha"] = QImage(np.ascontiguousarray(grey).data, w, h, w,
                               QImage.Format.Format_Grayscale8).copy()
     if "Color Map" in r.views:
@@ -99,8 +104,8 @@ def _draw_pixels(r: RenderInput, lut: np.ndarray, lit: np.ndarray,
                  empty: np.ndarray | None) -> QImage:
     """An overlay image with the 32-bit value ``lut[color]`` for each pixel.
 
-    ``empty`` (256 flags, one per original alpha, or None): lit pixels with
-    such an alpha are left see-through.
+    ``empty`` (a flag per original alpha, in the shape of the alpha tables,
+    or None): lit pixels with such an alpha are left see-through.
 
     numpy uses one processor core for a lookup, but lets other threads run
     meanwhile. So the image is cut into bands of rows that several threads
@@ -115,7 +120,8 @@ def _draw_pixels(r: RenderInput, lut: np.ndarray, lit: np.ndarray,
         rows = slice(top, top + step)
         np.take(lut, inverse[rows], out=out[rows], mode="clip")  # ("clip" skips a slow check)
         if empty is not None:
-            out[rows][empty[r.rgba[rows, :, 3]] & lit[inverse[rows]]] = 0
+            out[rows][look_up_alpha(empty, r.rgba[rows, :, 3], r.labels, inverse[rows])
+                      & lit[inverse[rows]]] = 0
 
     step = max(1, 1_000_000 // w)
     with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as threads:
@@ -143,8 +149,10 @@ def render_overlays(r: RenderInput, lit: np.ndarray, counts: np.ndarray,
     Views that need the same overlay get the same image.
     """
     table = r.alpha_table
-    texture_see_through = bool(alpha_hist[table < 255].any())
-    empty = (table == 0) if alpha_hist[table == 0].any() else None
+    texture_see_through = looks_see_through(table, alpha_hist)
+    empty = table == 0
+    if not alpha_hist[empty.reshape(-1, 256).any(axis=0)].any():
+        empty = None
     color_of = {"Original": lambda: r.colors, "Color Map": lambda: r.mask_lut[r.labels],
                 "Reconstruction": lambda: r.recon_lut[r.labels]}
     weight = np.maximum(counts[lit], 1)

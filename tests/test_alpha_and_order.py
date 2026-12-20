@@ -32,8 +32,9 @@ def alpha_of(image: Image.Image) -> np.ndarray:
 
 def test_data_mode_counts_everything_and_copies_the_alpha(tmp_path):
     image = ramp()
-    p = project(image, alpha_mode="data", alpha_strength=50, alpha_invert=True)   # edits don't apply
-    assert p.total_counted == p.width * p.height and not p.settings.alpha_edited
+    p = project(image, alpha_mode="data")
+    p.set_alpha_edit(strength=50, invert=True)                                    # edits don't apply
+    assert p.total_counted == p.width * p.height and not p.alpha_edited
     paths = p.export(tmp_path, stem="t", save_reconstruction=True)
     assert np.array_equal(alpha_of(Image.open(paths["mask"])), alpha_of(image))
     assert (alpha_of(Image.open(paths["reconstruction"])) == 255).all()           # not transparency
@@ -43,7 +44,7 @@ def test_data_mode_counts_everything_and_copies_the_alpha(tmp_path):
 
 def test_alpha_edits_survive_a_visit_to_another_mode():
     p = project(ramp())
-    p.set_alpha_options(strength=50)
+    p.set_alpha_edit(strength=50)
     before = p.alpha_channel().copy()
     p.set_alpha_options(mode="data")
     assert np.array_equal(p.alpha_channel(), p.rgba[..., 3])

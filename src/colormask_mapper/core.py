@@ -127,11 +127,6 @@ class Settings:
             accuracy completely.
         image_format: File type for exported images, a key of
             :data:`IMAGE_FORMATS` ("png", "tga", "bmp" or "tiff").
-        alpha_strength: Alpha editing: percent the alpha is multiplied by
-            (0-200, 100 = unchanged).
-        alpha_contrast: Alpha editing: -100 (flat grey) to 100 (every value
-            becomes fully transparent or fully opaque); 0 = unchanged.
-        alpha_invert: Alpha editing: swap transparent and opaque.
     """
     k: int = 8
     alpha_threshold: int = 8
@@ -139,9 +134,6 @@ class Settings:
     seed: int = 0
     detail_balance: float = 1.0
     image_format: str = "png"
-    alpha_strength: int = 100
-    alpha_contrast: int = 0
-    alpha_invert: bool = False
 
     @classmethod
     def from_dict(cls, data: dict) -> "Settings":
@@ -158,46 +150,7 @@ class Settings:
         older versions of this app) that know only that."""
         return {**asdict(self), "ignore_alpha": self.alpha_mode == "ignore"}
 
-    @property
-    def alpha_edited(self) -> bool:
-        """Is the alpha changed by the edits? (They're for transparency only.)"""
-        return self.alpha_mode == "transparency" and \
-            (self.alpha_strength, self.alpha_contrast, self.alpha_invert) != (100, 0, False)
-
-    def mask_alpha(self) -> np.ndarray:
-        """256-entry table: alpha in the image -> alpha in the exported mask."""
-        if self.alpha_mode == "ignore":
-            return np.full(256, 255, dtype=np.uint8)
-        return self.alpha_table() if self.alpha_edited else np.arange(256, dtype=np.uint8)
-
-    def view_alpha(self) -> np.ndarray:
-        """256-entry table: alpha in the image -> how solid the pixel looks."""
-        if self.alpha_mode == "transparency":
-            return self.mask_alpha()
-        return np.full(256, 255, dtype=np.uint8)
-
-    def alpha_table(self) -> np.ndarray:
-        """The alpha edits as a 256-entry lookup table: old value -> new value.
-
-        Alpha only has 256 possible values, so instead of doing the math for
-        millions of pixels we do it 256 times and look each pixel up. The
-        order is invert, then contrast (around the middle), then strength.
-        """
-        a = np.arange(256) / 255.0
-        if self.alpha_invert:
-            a = 1.0 - a
-        c = self.alpha_contrast / 100.0
-        # Slope through the middle: 0 (flat) at -100, 1 at 0, vertical at 100.
-        slope = 1.0 + c if c <= 0 else 1.0 / max(1e-6, 1.0 - c)
-        a = (a - 0.5) * slope + 0.5
-        a = a.clip(0, 1) * (self.alpha_strength / 100.0)
-        return (a * 255).round().clip(0, 255).astype(np.uint8)
-
     def validate(self) -> None:
-        if not 0 <= self.alpha_strength <= 200:
-            raise ValueError(f"alpha_strength must be 0-200, got {self.alpha_strength}")
-        if not -100 <= self.alpha_contrast <= 100:
-            raise ValueError(f"alpha_contrast must be -100 to 100, got {self.alpha_contrast}")
         if not 1 <= self.k <= MAX_GROUPS:
             raise ValueError(f"k must be between 1 and {MAX_GROUPS}, got {self.k}")
         if not 0 <= self.alpha_threshold <= 255:
@@ -212,9 +165,83 @@ class Settings:
                              f"got {self.alpha_mode!r}")
 
 
-def _alpha_settings(s: Settings) -> tuple:
-    """The settings that decide which pixels count."""
-    return (s.alpha_threshold, s.alpha_mode, s.alpha_strength, s.alpha_contrast, s.alpha_invert)
+@dataclass(frozen=True)
+class AlphaEdit:
+    """How one channel's transparency is changed. (``frozen`` means the values
+    of an AlphaEdit never change, so channels and undo steps can share one.)
+
+    Attributes:
+        strength: Percent the alpha is multiplied by (0-200, 100 = unchanged).
+        contrast: -100 (flat grey) to 100 (every value becomes fully
+            transparent or fully opaque); 0 = unchanged.
+        invert: Swap transparent and opaque.
+    """
+    strength: int = 100
+    contrast: int = 0
+    invert: bool = False
+
+    def validate(self) -> None:
+        if not 0 <= self.strength <= 200:
+            raise ValueError(f"alpha strength must be 0-200, got {self.strength}")
+        if not -100 <= self.contrast <= 100:
+            raise ValueError(f"alpha contrast must be -100 to 100, got {self.contrast}")
+
+    def table(self) -> np.ndarray:
+        """The edit as a 256-entry lookup table: old alpha -> new alpha.
+
+        Alpha only has 256 possible values, so instead of doing the math for
+        millions of pixels we do it 256 times and look each pixel up. The
+        order is invert, then contrast (around the middle), then strength.
+        """
+        a = np.arange(256) / 255.0
+        if self.invert:
+            a = 1.0 - a
+        c = self.contrast / 100.0
+        # Slope through the middle: 0 (flat) at -100, 1 at 0, vertical at 100.
+        slope = 1.0 + c if c <= 0 else 1.0 / max(1e-6, 1.0 - c)
+        a = (a - 0.5) * slope + 0.5
+        a = a.clip(0, 1) * (self.strength / 100.0)
+        return (a * 255).round().clip(0, 255).astype(np.uint8)
+
+
+NO_ALPHA_EDIT = AlphaEdit()
+
+
+def mask_alpha_table(mode: str, edits: list[AlphaEdit]) -> np.ndarray:
+    """Alpha in the image -> alpha in the exported mask, for the alpha mode
+    ``mode`` and one edit per channel (they apply to transparency only).
+
+    One table of 256 entries if it's the same for every channel, else one
+    table per channel: ``[channel, alpha]``. :func:`look_up_alpha` uses both.
+    """
+    if mode == "ignore":
+        return np.full(256, 255, dtype=np.uint8)
+    if mode == "data" or not edits:
+        return np.arange(256, dtype=np.uint8)
+    if len(set(edits)) == 1:
+        return edits[0].table()
+    return np.stack([e.table() for e in edits])
+
+
+def view_alpha_table(mode: str, edits: list[AlphaEdit]) -> np.ndarray:
+    """Like :func:`mask_alpha_table`: alpha in the image -> how solid the
+    pixel looks. Other data in the alpha doesn't make it see-through."""
+    if mode == "transparency":
+        return mask_alpha_table(mode, edits)
+    return np.full(256, 255, dtype=np.uint8)
+
+
+def look_up_alpha(table: np.ndarray, alpha: np.ndarray, labels: np.ndarray,
+                  inverse: np.ndarray) -> np.ndarray:
+    """Every pixel's alpha after the edits in ``table`` (from
+    :func:`mask_alpha_table` or :func:`view_alpha_table`).
+
+    ``labels`` (color -> channel) and ``inverse`` (pixel -> color) tell which
+    channel's table a pixel needs, if they aren't all the same.
+    """
+    if table.ndim == 1:
+        return table[alpha]
+    return table[labels.astype(np.uint8)[inverse].reshape(alpha.shape), alpha]
 
 
 # ---------------------------------------------------------------------------
@@ -579,6 +606,26 @@ def _is_opaque(image: Image.Image) -> bool:
     return bool(np.asarray(image.getchannel("A")).min() == 255)
 
 
+def looks_see_through(table: np.ndarray, alpha_hist: np.ndarray) -> bool:
+    """Does any pixel look (partly) transparent with this alpha table?
+
+    ``alpha_hist`` is how many pixels have each original alpha. With one table
+    per channel it isn't known which channel those pixels are in, so this can
+    say yes for a few odd images that are solid. That only costs some time."""
+    return bool(alpha_hist[(table.reshape(-1, 256) < 255).any(axis=0)].any())
+
+
+def _read_alpha_edit(project: dict, group: dict) -> AlphaEdit:
+    """A channel's alpha edits from a project file. Test builds before 0.3.0
+    saved one set for the whole image, among the settings."""
+    old, new = project.get("settings", {}), group.get("alpha_edits", {})
+    edit = AlphaEdit(int(new.get("strength", old.get("alpha_strength", 100))),
+                     int(new.get("contrast", old.get("alpha_contrast", 0))),
+                     bool(new.get("invert", old.get("alpha_invert", False))))
+    edit.validate()
+    return edit
+
+
 def fade_table(opacity: list[int] | np.ndarray) -> np.ndarray:
     """Table ``[group, alpha]`` -> alpha multiplied by the group's opacity."""
     return np.round(np.outer(opacity, np.arange(256)) / 255).astype(np.uint8)
@@ -653,6 +700,7 @@ class Snapshot:
     group_slot: list[str]
     output_colors: list[palette.RGB | None]
     output_alpha: list[int]
+    alpha_edits: list[AlphaEdit]
     order: list[int]
     settings: Settings
 
@@ -699,6 +747,8 @@ class ColorMaskProject:
         self.output_colors: list[palette.RGB | None] = []
         # How solid each group's output color is: 255 = fully.
         self.output_alpha: list[int] = []
+        # How each group's transparency is changed (the "Alpha edits").
+        self.alpha_edits: list[AlphaEdit] = []
         # The groups in the order the user wants to see them. Only for
         # display: nothing that's exported depends on it.
         self.order: list[int] = []
@@ -731,8 +781,9 @@ class ColorMaskProject:
     def _update_counts(self) -> None:
         """Recompute which pixels count, and how many counted pixels per color.
 
-        Called at load and whenever alpha settings change.
+        Called at load and by :meth:`_sync_counts`.
         """
+        self._counted_with = self._alpha_state(self.settings, self.alpha_edits, self.labels)
         if self.settings.alpha_mode != "transparency":
             counted = np.ones(self.inverse.shape, dtype=bool)
         else:
@@ -754,17 +805,60 @@ class ColorMaskProject:
         # the result of color_alpha
         self._color_alpha: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
 
+    @staticmethod
+    def _alpha_state(s: Settings, edits: list[AlphaEdit], labels: np.ndarray) -> tuple:
+        """Everything that decides which pixels count, in a form that can be
+        compared: the cutoff, and the alpha edit of every color (as a number,
+        or just one number if they're all the same)."""
+        if s.alpha_mode != "transparency":
+            return (None, 0)                     # every pixel counts, whatever the rest says
+        codes = np.array([e.strength * 1000 + (e.contrast + 100) * 2 + e.invert
+                          for e in edits or [NO_ALPHA_EDIT]], dtype=np.int32)
+        return (s.alpha_threshold, int(codes[0]) if (codes == codes[0]).all() else codes[labels])
+
+    def would_recount(self, snap: Snapshot) -> bool:
+        """Does going to ``snap`` mean looking at every pixel's alpha again?
+        (Slow on big images, so the GUI does it in the background.)"""
+        new = self._alpha_state(snap.settings, snap.alpha_edits, snap.labels)
+        return not (new[0] == self._counted_with[0] and np.array_equal(new[1], self._counted_with[1]))
+
+    def _sync_counts(self) -> None:
+        """After an edit: count the pixels again, but only if the cutoff or
+        the alpha edit of some color changed. (Moving a color to a channel
+        with other alpha edits does that too.)"""
+        new = self._alpha_state(self.settings, self.alpha_edits, self.labels)
+        if new[0] != self._counted_with[0] or not np.array_equal(new[1], self._counted_with[1]):
+            self._update_counts()
+
+    @property
+    def alpha_edited(self) -> bool:
+        """Is any channel's alpha changed? (The edits are for transparency only.)"""
+        return self.settings.alpha_mode == "transparency" and \
+            any(e != NO_ALPHA_EDIT for e in self.alpha_edits)
+
+    @property
+    def alpha_edits_differ(self) -> bool:
+        """Do some channels have other alpha edits than the rest?"""
+        return len(set(self.alpha_edits)) > 1
+
     def alpha_channel(self) -> np.ndarray:
-        """(H, W) uint8 alpha as it's written to the mask (see
-        :meth:`Settings.mask_alpha`). The original in ``self.rgba`` is never
-        changed."""
-        alpha, s = self.rgba[..., 3], self.settings
-        return s.mask_alpha()[alpha] if s.alpha_edited or s.alpha_mode == "ignore" else alpha
+        """(H, W) uint8 alpha as it's written to the mask. The original in
+        ``self.rgba`` is never changed."""
+        alpha = self.rgba[..., 3]
+        if not self.alpha_edited and self.settings.alpha_mode != "ignore":
+            return alpha
+        return look_up_alpha(self._mask_alpha(), alpha, self.labels, self.inverse)
+
+    def _mask_alpha(self) -> np.ndarray:
+        return mask_alpha_table(self.settings.alpha_mode, self.alpha_edits)
+
+    def _view_alpha(self) -> np.ndarray:
+        return view_alpha_table(self.settings.alpha_mode, self.alpha_edits)
 
     @property
     def is_see_through(self) -> bool:
         """Does any pixel look (partly) transparent?"""
-        return bool(self.alpha_hist[self.settings.view_alpha() < 255].any())
+        return looks_see_through(self._view_alpha(), self.alpha_hist)
 
     @property
     def color_alpha_is_quick(self) -> bool:
@@ -782,11 +876,12 @@ class ColorMaskProject:
         that color's average down.
         """
         if self._color_alpha is None:
-            n, table = len(self.colors), self.settings.view_alpha()
+            n = len(self.colors)
             mean = np.full(n, 255.0)
             low, high = np.full(n, 255, dtype=np.uint8), np.full(n, 255, dtype=np.uint8)
             if self.is_see_through:
-                shown = table[self.rgba[..., 3]].ravel()
+                shown = look_up_alpha(self._view_alpha(), self.rgba[..., 3],
+                                      self.labels, self.inverse).ravel()
                 for pixels, colors in ((self.counted_mask, self.counts > 0),
                                        (~self.counted_mask, self.counts == 0)):
                     idx, a = self.inverse[pixels], shown[pixels]
@@ -919,17 +1014,32 @@ class ColorMaskProject:
         return touch
 
     def set_alpha_options(self, alpha_threshold: int | None = None,
-                          mode: str | None = None, strength: int | None = None,
-                          contrast: int | None = None, invert: bool | None = None) -> None:
-        """Change the alpha policy or the alpha edits (``None`` = keep).
+                          mode: str | None = None) -> None:
+        """Change the cutoff or what the alpha means (``None`` = keep).
         Groups are kept; coverage numbers update."""
-        changes = {"alpha_threshold": alpha_threshold, "alpha_mode": mode,
-                   "alpha_strength": strength, "alpha_contrast": contrast, "alpha_invert": invert}
+        changes = {"alpha_threshold": alpha_threshold, "alpha_mode": mode}
         # `replace` makes a changed copy, so a bad value leaves the settings as they were.
         new = replace(self.settings, **{k: v for k, v in changes.items() if v is not None})
         new.validate()
         self.settings = new
-        self._update_counts()
+        self._sync_counts()
+
+    def set_alpha_edit(self, groups: list[int] | None = None, strength: int | None = None,
+                       contrast: int | None = None, invert: bool | None = None) -> None:
+        """Change the alpha edits of ``groups`` (``None`` = all of them).
+
+        Only the values that are given change. So after
+        ``set_alpha_edit([0, 1], strength=50)`` both groups have strength 50,
+        and each still has its own contrast.
+        """
+        given = {k: v for k, v in (("strength", strength), ("contrast", contrast),
+                                   ("invert", invert)) if v is not None}
+        new = list(self.alpha_edits)
+        for g in range(self.num_groups) if groups is None else groups:
+            new[g] = replace(new[g], **given)
+            new[g].validate()                    # (raises before anything has changed)
+        self.alpha_edits = new
+        self._sync_counts()
 
     # -- grouping -----------------------------------------------------------
 
@@ -955,6 +1065,13 @@ class ColorMaskProject:
             self.settings.detail_balance = float(detail_balance)
         self.settings.validate()
 
+        # The groups are about to be replaced. Alpha edits that all of them
+        # share are kept; if they differ, there's no telling which new group
+        # should get which, so they're reset.
+        edit = self.alpha_edits[0] if len(set(self.alpha_edits)) == 1 else NO_ALPHA_EDIT
+        self.alpha_edits = [edit] * self.num_groups
+        self._sync_counts()
+
         active = self.counts > 0
         if not active.any():                 # fully transparent image
             active = np.ones(len(self.colors), dtype=bool)
@@ -967,6 +1084,7 @@ class ColorMaskProject:
         self.group_slot = assign_slots(np.array([self._rep_lab(i) for i in range(g)]))
         self.output_colors = [None] * g      # new groups: picked colors no longer apply
         self.output_alpha = [255] * g
+        self.alpha_edits = [edit] * g
         self.order = list(range(g))
 
     def _detail_aware_labels(self, idx: np.ndarray) -> np.ndarray:
@@ -1229,6 +1347,7 @@ class ColorMaskProject:
         self.labels[np.isin(self.labels, rest)] = dst
         for g in rest:                       # highest first, so lower numbers stay valid
             self._remove_group(g)
+        self._sync_counts()
         return dst - sum(g < dst for g in rest)
 
     def move_color(self, color_index: int, dst: int) -> None:
@@ -1244,6 +1363,7 @@ class ColorMaskProject:
         empty = [g for g in touched if not np.any(self.labels == g)]
         for g in sorted(empty, reverse=True):
             self._remove_group(g)
+        self._sync_counts()
         return dst - sum(g < dst for g in empty)
 
     def split_group(self, g: int) -> int:
@@ -1266,13 +1386,15 @@ class ColorMaskProject:
             raise ValueError("This channel's colors are too uniform to split.")
         new = self.num_groups
         self.labels[members[sub == 1]] = new   # label 1 = the smaller half
-        self._add_group(new)
+        self._add_group(new, self.alpha_edits[g])
         self.move_group(new, self.order.index(g) + 1)      # right below the one it came from
         return new
 
-    def _add_group(self, g: int) -> None:
+    def _add_group(self, g: int, alpha_edit: AlphaEdit) -> None:
         """Register the new group ``g`` (its colors are already labeled),
         giving it the free slot closest to its color."""
+        self.alpha_edits.append(alpha_edit)
+        self._sync_counts()
         free = [s for s in palette.SLOT_KEYS if s not in self.group_slot]
         corner_lab = palette.srgb_to_lab(np.array([palette.SLOT_RGB[s] for s in free], dtype=np.uint8))
         best = int(np.argmin(_sq_dists(self._rep_lab(g)[None, :], corner_lab)[0]))
@@ -1292,6 +1414,9 @@ class ColorMaskProject:
             ValueError: if all 8 slots are already in use.
         """
         idx = np.atleast_1d(np.asarray(color_indices, dtype=np.int64))
+        # Keep the alpha edits if the colors all had the same ones.
+        edits = {self.alpha_edits[g] for g in np.unique(self.labels[idx])}
+        edit = edits.pop() if len(edits) == 1 else NO_ALPHA_EDIT
         labels = self.labels.copy()
         labels[idx] = MAX_GROUPS             # a number no group has
         emptied = [g for g in range(self.num_groups) if not np.any(labels == g)]
@@ -1306,30 +1431,30 @@ class ColorMaskProject:
             self._remove_group(g)
         new = self.num_groups
         self.labels[idx] = new
-        self._add_group(new)
+        self._add_group(new, edit)
         return new
 
     def snapshot(self) -> Snapshot:
         """A copy of the editable state, for the GUI's undo stack."""
         return Snapshot(self.labels.copy(), list(self.group_slot), list(self.output_colors),
-                        list(self.output_alpha), list(self.order), replace(self.settings))
+                        list(self.output_alpha), list(self.alpha_edits), list(self.order),
+                        replace(self.settings))
 
     def restore(self, snap: Snapshot) -> None:
         """Go back to a :meth:`snapshot`. The export file type isn't an edit
         of the image, so it stays as it is now."""
         self.labels, self.group_slot = snap.labels.copy(), list(snap.group_slot)
         self.output_colors, self.output_alpha = list(snap.output_colors), list(snap.output_alpha)
-        self.order = list(snap.order)
-        old, new = self.settings, replace(snap.settings, image_format=self.settings.image_format)
-        self.settings = new
-        if _alpha_settings(old) != _alpha_settings(new):
-            self._update_counts()
+        self.alpha_edits, self.order = list(snap.alpha_edits), list(snap.order)
+        self.settings = replace(snap.settings, image_format=self.settings.image_format)
+        self._sync_counts()
 
     def _remove_group(self, g: int) -> None:
         """Delete an (already empty) group and shift higher group numbers down."""
         self.group_slot.pop(g)
         self.output_colors.pop(g)
         self.output_alpha.pop(g)
+        self.alpha_edits.pop(g)
         self.order = [other - (other > g) for other in self.order if other != g]
         self.labels[self.labels > g] -= 1
 
@@ -1417,14 +1542,15 @@ class ColorMaskProject:
         that with ``self.inverse`` expands it to every *pixel*. Two lookups
         and a reshape replace a loop over millions of pixels.
 
-        The alpha is the image's own, looked up in ``alpha_table``. With
+        The alpha is the image's own, looked up in ``alpha_table`` (see
+        :func:`look_up_alpha`). With
         ``opacity`` (0-255 per group) it's also multiplied by its group's.
         """
         per_color = lut_rgb[self.labels]
         out = np.empty((self.height, self.width, 4), dtype=np.uint8)
         # Fill the output in place (no full-size temporaries to glue together).
         out[..., :3] = per_color[self.inverse].reshape(self.height, self.width, 3)
-        out[..., 3] = alpha_table[self.rgba[..., 3]]
+        out[..., 3] = look_up_alpha(alpha_table, self.rgba[..., 3], self.labels, self.inverse)
         if opacity is not None and min(opacity, default=255) < 255:
             out[..., 3] = fade_table(opacity)[self.labels[self.inverse].reshape(self.height, self.width),
                                               out[..., 3]]
@@ -1436,13 +1562,13 @@ class ColorMaskProject:
         if the alpha means transparency: other data must stay as it is)."""
         lut = np.array([palette.SLOT_RGB[s] for s in self.group_slot], dtype=np.uint8)
         fade = with_opacity and self.settings.alpha_mode == "transparency"
-        return self._render(lut, self.settings.mask_alpha(), self.output_alpha if fade else None)
+        return self._render(lut, self._mask_alpha(), self.output_alpha if fade else None)
 
     def render_reconstruction(self) -> Image.Image:
         """Preview of the result in Unreal: the mask recolored with each group's
         output color, i.e. what you get after pasting the hex values."""
         lut = np.array([self.output_rgb(g) for g in range(self.num_groups)], dtype=np.uint8)
-        return self._render(lut, self.settings.view_alpha(), self.output_alpha)
+        return self._render(lut, self._view_alpha(), self.output_alpha)
 
     # -- export -------------------------------------------------------------
 
@@ -1474,6 +1600,7 @@ class ColorMaskProject:
                     "original_hex": palette.rgb_to_hex(info.rep_rgb),
                     "edited": self.is_color_edited(by_slot[key]),
                     "alpha": self.output_alpha[by_slot[key]],
+                    "alpha_edits": asdict(self.alpha_edits[by_slot[key]]),
                     "srgb": list(rgb),
                     "linear": [round(float(v), 6) for v in lin],
                     "pixels": info.pixel_count,
@@ -1644,6 +1771,7 @@ class ColorMaskProject:
                  "output_hex": palette.rgb_to_hex(self.output_rgb(g)) if self.is_color_edited(g) else None,
                  "original_hex": palette.rgb_to_hex(self.representative_rgb(g)),
                  "output_alpha": self.output_alpha[g],
+                 "alpha_edits": asdict(self.alpha_edits[g]),
                  "position": self.order.index(g),      # where the editor shows it
                  "colors": [palette.rgb_to_hex(self.colors[i]) for i in self.group_members(g)]}
                 for g, slot in enumerate(self.group_slot)
@@ -1673,11 +1801,12 @@ class ColorMaskProject:
         if apply_settings and "settings" in project:
             self.settings = Settings.from_dict(project["settings"])
             self.settings.validate()
-            self._update_counts()
 
         groups = project["groups"]
         if not groups or len(groups) > MAX_GROUPS:
             raise ValueError("Project must contain 1-8 channels.")
+        alpha_edits = [_read_alpha_edit(project, grp) if apply_settings else NO_ALPHA_EDIT
+                       for grp in groups]
         ref_rgb, ref_group = [], []
         for g, grp in enumerate(groups):
             for h in grp["colors"]:
@@ -1710,5 +1839,7 @@ class ColorMaskProject:
         self.output_colors = [palette.hex_to_rgb(h) if (h := picked[old]) else None for old in used]
         # (nor these two)
         self.output_alpha = [max(0, min(255, int(groups[old].get("output_alpha", 255)))) for old in used]
+        self.alpha_edits = [alpha_edits[old] for old in used]
         self.order = sorted(range(len(used)), key=lambda g: groups[used[g]].get("position", g))
+        self._sync_counts()
         return int(len(missing))

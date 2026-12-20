@@ -45,14 +45,14 @@ import numpy as np
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import (QAction, QCloseEvent, QGuiApplication, QImage, QKeyEvent, QKeySequence,
                            QPixmap, QResizeEvent, QShowEvent)
-from PySide6.QtWidgets import (QApplication, QFileDialog, QMainWindow, QMenu, QToolButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QMainWindow, QMenu,
+                               QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, palette, updater
-from ..core import MAX_GROUPS, PROJECT_SUFFIX, ColorMaskProject, Settings, Snapshot
+from ..core import MAX_GROUPS, PROJECT_SUFFIX, AlphaEdit, ColorMaskProject, Settings, Snapshot
 from . import theme
 from . import widgets as W
-from .channel_panel import ChannelPanel, move_menu, swatch_info
+from .channel_panel import ChannelPanel, badge_icon, move_menu, swatch_info
 from .color_list import ALL, ColorListDialog
 from .color_tools import AlphaPanel, ColorPicker, ColorShiftDialog
 from .dialogs import ExportDialog, choose, inform
@@ -75,6 +75,13 @@ TABS = {                        # the views, and what they show
     "Alpha": "the image's alpha as it goes into the mask (black = 0, white = 255)",
 }
 UNDO_LIMIT = 50
+
+
+def change_text(change: float) -> str:
+    """0.12 -> "+12.0%", -0.161 -> "\u221216.1%" (with a real minus sign)."""
+    percent = round(change * 100, 1)
+    sign = "+" if percent > 0 else "\u2212" if percent < 0 else ""
+    return f"{sign}{abs(percent):.1f}%"
 
 
 def is_shift(mods: Qt.KeyboardModifier) -> bool:
@@ -112,7 +119,7 @@ class MainWindow(QMainWindow):
         self.color_shift: ColorShiftDialog | None = None
         # Shown in the views, but not (yet) part of the project:
         self.preview_colors: dict[int, palette.RGBA] = {}    # channel -> output color, opacity
-        self._preview_settings: Settings | None = None       # alpha being dragged
+        self._preview_edits: list[AlphaEdit] | None = None   # alpha being dragged
         self.project_path: Path | None = None
         self.export_names: dict[str, str] = {}               # file names chosen for this image
         self._saved: Snapshot | None = None                  # the state last saved or opened
@@ -232,20 +239,30 @@ class MainWindow(QMainWindow):
             lambda text: self._change_alpha(mode=text.lower()))
 
         v = self.view_tools = ViewTools()
-        v.k_stepper.valueChanged.connect(lambda k: self.auto_assign(k=k))
         v.detail.committed.connect(lambda value: self.auto_assign(detail=value))
         v.auto_button.clicked.connect(lambda: self.auto_assign())
         v.cutoff.committed.connect(lambda value: self._change_alpha(alpha_threshold=round(value)))
         v.alpha_button.clicked.connect(self.show_alpha_panel)
         v.shift_button.clicked.connect(self.show_color_shift)
         v.reset_button.clicked.connect(
-            lambda: self.project and self.reset_colors(self._shift_targets()))
+            lambda: self.project and self.reset_colors(self._targets()))
 
     def _build_body(self) -> None:
         """The sidebar and the viewport container, with a splitter between."""
         self.sidebar = W.InsetPanel()
         self.side_col = QVBoxLayout(self.sidebar)
-        self.side_col.addWidget(self.channels)
+        self.side_col.setSpacing(0)
+        # Above the list, not in it: it stays put while the channels scroll.
+        self.k_stepper = W.Stepper(
+            "Channels:", 1, MAX_GROUPS, 8,
+            tooltip="How many channels Auto Assign creates.\nChanging it sorts all colors again and "
+                    "replaces your edits (Ctrl+Z brings them back).")
+        self.k_stepper.valueChanged.connect(lambda k: self.auto_assign(k=k))
+        self.side_head = QHBoxLayout()
+        self.side_head.addWidget(self.k_stepper)
+        self.side_head.addStretch(1)
+        self.side_col.addLayout(self.side_head)
+        self.side_col.addWidget(self.channels, 1)
         self.sidebar_corners = W.CornerOverlay(self.sidebar)
 
         self.view_card = QWidget()                # no background of its own: the window shows
@@ -316,6 +333,9 @@ class MainWindow(QMainWindow):
         self.alpha_panel = AlphaPanel(self)
         self.alpha_panel.moved.connect(self._preview_alpha)
         self.alpha_panel.committed.connect(self._commit_alpha)
+        self.alpha_panel.closed.connect(self._update_overlay)        # all dimming comes back
+        self.alpha_panel.badges.channelToggled.connect(self._toggle_target)
+        self.alpha_panel.badges.allClicked.connect(self.clear_selection)
         for name, pane in self.viewport.panes.items():
             pane.view.pixelClicked.connect(
                 lambda x, y, mods, n=name: self._on_pixel_clicked(n, x, y, mods))
@@ -359,6 +379,7 @@ class MainWindow(QMainWindow):
             W.add_shadow(b, m, "#26000000", dx=3, dy=0)
         self.status.apply_theme(m)
         self.side_col.setContentsMargins(0, 0, m.px(5), 0)    # scrollbar clear of the edge
+        self.side_head.setContentsMargins(m.px(14), m.px(14), m.px(8), 0)
         self.sidebar.apply_theme()
         self.sidebar_corners.set_look(pal.window, m)
         self.viewport.apply_metrics(m, pal)
@@ -440,33 +461,31 @@ class MainWindow(QMainWindow):
         total = p.width * p.height
         compared = ("\nCompares your texture with the Reconstruction in the channels' original "
                     "colors.\nPicked colors and Color Shift don't change it.")
-        f = self.fidelity
-
-        def result(name: str, key: str, style: str) -> str:
-            return f"{name} {format(f[key], style) if f else '...'}"
+        f = self.fidelity                        # (empty while it's being measured)
         return [
             (p.source_path.name if p.source_path else "image",
              f"The image you imported:\n{p.source_path}" if p.source_path else
              "The image you imported."),
             (f"{p.width}\u00d7{p.height}, {total:,} pixel{'s' * (total != 1)}, "
-             f"{len(p.colors):,} color{'s' * (len(p.colors) != 1)}", ""),      # (says it all)
-            (f"{p.num_groups} channel{'s' * (p.num_groups != 1)}",
-             f"How many channels the mask uses now ({MAX_GROUPS} at most)."),
-            (result("Detail kept", "edges_kept", ".1%"),
+             f"{len(p.colors):,} color{'s' * (len(p.colors) != 1)}, "
+             f"{p.num_groups} channel{'s' * (p.num_groups != 1)}", ""),        # (says it all)
+            (f"Detail kept {f['edges_kept']:.1%}" if f else "Detail kept ...",
              "Of all neighboring pixels that differ in your texture, how many are still in\n"
              "different channels. Higher keeps more grain, borders and scratches.\n"
              "Invisible differences count too, so a noisy texture can score low and still\n"
              "look good. A lower Detail setting usually raises it." + compared),
-            (result("Contrast", "contrast_kept", ".1%"),
-             "How strong the differences between neighboring pixels are, compared to your\n"
-             "texture. 100% is the same overall, lower looks flatter, higher looks harsher."
-             + compared),
-            (result("Color error", "mean_delta_e", ".2f"),
-             "How far a pixel's color is from your texture on average (\u0394E).\n"
-             "0 is identical, and below about 1 you can't see it." + compared),
-            (result("95% under", "p95_delta_e", ".2f"),
-             "95% of the pixels have a smaller color error than this.\n"
-             "Much higher than the average means some areas are clearly off." + compared)]
+            (f"Contrast {change_text(f['contrast_kept'] - 1)}" if f else "Contrast ...",
+             "How much stronger or weaker the differences between neighboring pixels are than\n"
+             "in your texture. 0% is the same overall, minus looks flatter, plus looks harsher.\n"
+             "It's flatter when neighbors end up in the same channel, and harsher when similar\n"
+             "neighbors end up in channels with very different colors. Both can cancel out, so\n"
+             "also look at Detail kept." + compared),
+            (f"Color error \u0394E {f['mean_delta_e']:.2f}, worst 5%: {f['p95_delta_e']:.2f}+"
+             if f else "Color error ...",
+             "How far a pixel's color is from your texture. \u0394E is the size of the difference:\n"
+             "0 is identical, and below about 1 you can't see it. The first number is the average\n"
+             "of all pixels. The second is for the worst 5%: they are off by that much or more.\n"
+             "If it's much higher than the average, some areas are clearly off." + compared)]
 
     def _update_fidelity(self) -> None:
         """Work out the "detail kept" numbers and how see-through each color
@@ -536,7 +555,7 @@ class MainWindow(QMainWindow):
         edited = p is not None and any(p.is_output_edited(g) for g in range(p.num_groups))
         for on, why, *widgets in (
                 (idle, wait, t.import_button),
-                (idle and has, need, t.export_button, t.alpha_mode, v.k_stepper, v.detail,
+                (idle and has, need, t.export_button, t.alpha_mode, self.k_stepper, v.detail,
                  v.auto_button, v.shift_button),
                 (has, need, t.similar_button, t.box_button, t.fit_button, t.colors_button, t.tolerance),
                 (idle and bool(self.undo_stack), wait or "Nothing to undo", t.undo_button),
@@ -561,11 +580,10 @@ class MainWindow(QMainWindow):
         has = p is not None
         if p is not None:
             s, v = p.settings, self.view_tools
-            self.alpha_panel.show_settings(s)
             self.toolbar.alpha_mode.show_text(s.alpha_mode.capitalize())
             v.cutoff.setValue(s.alpha_threshold)
-            v.alpha_button.setText("Alpha edits*" if s.alpha_edited else "Alpha edits")
-            v.k_stepper.setValue(s.k)
+            v.alpha_button.setText("Alpha edits*" if p.alpha_edited else "Alpha edits")
+            self.k_stepper.setValue(s.k)
             v.detail.setValue(s.detail_balance)
         for pane in self.viewport.panes.values():
             pane.set_hint("" if has else "Import an image to start.")
@@ -595,7 +613,7 @@ class MainWindow(QMainWindow):
         if self.renders.busy or not views:
             return
         self._stale.difference_update(views)
-        inp = render_input(p, views, self.preview_colors, self._preview_settings)
+        inp = render_input(p, views, self.preview_colors, self._preview_edits)
         self.renders.run(lambda: render_views(inp), lambda result: self._show_render(p, result),
                          self._job_failed("Drawing the image"), "Drawing...")
 
@@ -612,16 +630,20 @@ class MainWindow(QMainWindow):
     def _update_overlay(self) -> None:
         """Fade everything that isn't selected (latest request wins)."""
         p = self.project
-        dim = p is not None and bool(self.selection) and not self._shift_open()
-        if not dim:                              # (with Color Shift open you judge the real colors)
-            for pane in self.viewport.panes.values():
+        views = tuple(self.viewport.visible_names()) if self.selection else ()
+        if self.alpha_panel.isVisible():
+            # The dimming shows selected pixels solid, which would hide what
+            # the panel does. Only in the Alpha view they stay as they are.
+            views = tuple(n for n in views if n == "Alpha")
+        dim = p is not None and bool(views)
+        for name, pane in self.viewport.panes.items():
+            if not dim or name not in views:
                 pane.view.set_overlay(None)
         if self.overlays.busy:
             self._overlay_again = True           # once more when this one ends
         elif p is not None and dim:
             lit, counts = self.selection.lit(p.labels), p.counts
-            inp = render_input(p, tuple(self.viewport.visible_names()), self.preview_colors,
-                               self._preview_settings)
+            inp = render_input(p, views, self.preview_colors, self._preview_edits)
             self.overlays.run(lambda: render_overlays(inp, lit, counts, p.alpha_hist),
                               self._show_overlay, self._job_failed("Drawing the selection"))
 
@@ -790,7 +812,8 @@ class MainWindow(QMainWindow):
         return not (np.array_equal(now.labels, saved.labels)
                     and now.group_slot == saved.group_slot
                     and now.output_colors == saved.output_colors
-                    and now.output_alpha == saved.output_alpha and now.order == saved.order
+                    and now.output_alpha == saved.output_alpha
+                    and now.alpha_edits == saved.alpha_edits and now.order == saved.order
                     # the export file type isn't an edit
                     and replace(now.settings, image_format="png")
                     == replace(saved.settings, image_format="png"))
@@ -880,6 +903,11 @@ class MainWindow(QMainWindow):
         """Do steps that look at every pixel take noticeably long?"""
         return self.project is not None and self.project.width * self.project.height > 4_000_000
 
+    def _moves_are_slow(self) -> bool:
+        """Does moving colors to another channel take noticeably long? If the
+        channels' alpha edits differ, the pixels have to be counted again."""
+        return self._is_big() and self.project is not None and self.project.alpha_edits_differ
+
     def _follow(self, old_labels: np.ndarray) -> None:
         """Keep the same things selected (and listed) though channel numbers moved."""
         assert self.project is not None
@@ -903,8 +931,7 @@ class MainWindow(QMainWindow):
             self._follow(now.labels)
             self.refresh()
 
-        # Only an alpha change looks at every pixel again.
-        if self._is_big() and replace(now.settings, k=0) != replace(goal.settings, k=0):
+        if self._is_big() and p.would_recount(goal):
             self.jobs.run(lambda: p.restore(goal), done, self._job_failed("Undo"), "Updating...")
         else:
             p.restore(goal)
@@ -919,12 +946,13 @@ class MainWindow(QMainWindow):
     def _merge(self, groups: list[int]) -> None:
         """Merge channels into the first one."""
         if (p := self.project) is not None:
-            self._change(lambda: p.merge_many(groups))
+            self._change(lambda: p.merge_many(groups), background=self._moves_are_slow())
 
     def _move_colors(self, idx: np.ndarray, dst: int) -> None:
         """Move colors to a channel (-1 = a new one)."""
         if (p := self.project) is not None:
-            self._change(lambda: p.new_group_from_colors(idx) if dst < 0 else p.move_colors(idx, dst))
+            self._change(lambda: p.new_group_from_colors(idx) if dst < 0 else p.move_colors(idx, dst),
+                         background=self._moves_are_slow())
 
     def _move_selected(self, dst: int) -> None:
         if len(idx := self._selected_colors()):
@@ -942,14 +970,13 @@ class MainWindow(QMainWindow):
                          background=True, label="Assigning channels...")
 
     def _change_alpha(self, **options) -> None:
-        """One undo step, unless nothing changes. (``options``: see
-        ``ColorMaskProject.set_alpha_options``.)"""
+        """Cutoff or alpha mode: one undo step, unless nothing changes.
+        (``options``: see ``ColorMaskProject.set_alpha_options``.)"""
         p = self.project
         if p is None:
             return
         s = p.settings
-        now = {"mode": s.alpha_mode, "alpha_threshold": s.alpha_threshold, "strength": s.alpha_strength,
-               "contrast": s.alpha_contrast, "invert": s.alpha_invert}
+        now = {"mode": s.alpha_mode, "alpha_threshold": s.alpha_threshold}
         if any(now[name] != value for name, value in options.items()):
             self._change(lambda: p.set_alpha_options(**options), background=self._is_big())
 
@@ -969,8 +996,10 @@ class MainWindow(QMainWindow):
             text = f"{self.selection.describe()}, {W.pixels_text(n, p.total_counted)}"
         self.viewport.show_selection(text, can_merge=len(self.selection.channels) > 1)
         if p is not None and self._shift_open() and self.color_shift is not None:
-            self.color_shift.show_channels(p, self._shift_targets())
+            self.color_shift.badges.show_channels(p, self._targets())
             self._update_shift()
+        if p is not None:
+            self.alpha_panel.show_edits(p, self._targets())
         self._update_overlay()
         self.show_status()
 
@@ -1101,6 +1130,7 @@ class MainWindow(QMainWindow):
         self.close_color_shift()                 # two previews at once would fight
         picker = ColorPicker(f"{palette.SLOT_NAMES[p.group_slot[g]]} channel color",
                              p.output_rgb(g), p.representative_rgb(g), self, p.output_alpha[g])
+        picker.bar.set_icon(badge_icon(p.group_slot[g]))
         picker.changed.connect(lambda rgba: self._preview_colors({g: rgba}))
         picked = picker.exec() == ColorPicker.DialogCode.Accepted
         rgb, alpha = picker.color(), picker.alpha()
@@ -1144,8 +1174,9 @@ class MainWindow(QMainWindow):
     def _shift_open(self) -> bool:
         return self.color_shift is not None and self.color_shift.isVisible()
 
-    def _shift_targets(self) -> list[int]:
-        """The channels Color Shift works on: the selected ones, or all."""
+    def _targets(self) -> list[int]:
+        """The channels that Color Shift, Reset colors and Alpha edits work
+        on: the selected ones, or all."""
         assert self.project is not None
         return self.selection.channels or list(range(self.project.num_groups))
 
@@ -1156,8 +1187,8 @@ class MainWindow(QMainWindow):
         if d is None:
             d = self.color_shift = ColorShiftDialog(self)
             d.changed.connect(self._update_shift)
-            d.channelToggled.connect(self._toggle_shift_channel)
-            d.allClicked.connect(self.clear_selection)
+            d.badges.channelToggled.connect(self._toggle_target)
+            d.badges.allClicked.connect(self.clear_selection)
             d.accepted.connect(self._apply_shift)
             d.rejected.connect(self._drop_shift)
         self.tab_buttons["Reconstruction"].setChecked(True)      # the view that shows the result
@@ -1173,7 +1204,8 @@ class MainWindow(QMainWindow):
         if self.color_shift is not None and self.color_shift.isVisible():
             self.color_shift.reject()
 
-    def _toggle_shift_channel(self, g: int) -> None:
+    def _toggle_target(self, g: int) -> None:
+        """A channel badge in Color Shift or Alpha edits was clicked."""
         if not self.selection.channels and self.project is not None:
             self.selection.channels = list(range(self.project.num_groups))      # "all", spelled out
         self.selection.click_channel(g, add=True)
@@ -1185,7 +1217,7 @@ class MainWindow(QMainWindow):
         p, d = self.project, self.color_shift
         if p is None or d is None or not d.isVisible():
             return
-        shift, targets = d.shift(), self._shift_targets()
+        shift, targets = d.shift(), self._targets()
         self._preview_colors({g: (*rgb, p.output_alpha[g]) for g in targets
                               if (rgb := shift.apply(p.output_rgb(g))) != p.output_rgb(g)})
 
@@ -1202,7 +1234,6 @@ class MainWindow(QMainWindow):
 
     def _drop_shift(self) -> None:
         self._preview_colors({})
-        self._update_overlay()                   # the dimming comes back
 
     def _apply_open_shift(self) -> None:
         if self.color_shift is not None and self.color_shift.isVisible():
@@ -1214,21 +1245,33 @@ class MainWindow(QMainWindow):
         """Open the panel under its button (the Alpha view may be off)."""
         self.tab_buttons["Alpha"].setChecked(True)
         self.viewport.panes["Alpha"].place_tools()
+        self.selection.colors.clear()            # it works on channels only
+        self._selection_changed()
         pill = self.view_tools.alpha_button
         self.alpha_panel.adjustSize()
         self.alpha_panel.move(pill.mapToGlobal(QPoint(0, pill.height() + 6)))
         self.alpha_panel.show()
+        self._update_overlay()                   # (less dimming while it's open)
 
-    def _preview_alpha(self) -> None:
-        if (p := self.project) is not None:
-            v = self.alpha_panel.values()
-            self._preview_settings = replace(p.settings, alpha_strength=v["strength"],
-                                             alpha_contrast=v["contrast"], alpha_invert=v["invert"])
+    def _edited_alpha(self, changes: dict) -> list[AlphaEdit]:
+        """Every channel's alpha edits, with ``changes`` made to the chosen channels."""
+        assert self.project is not None
+        targets = self._targets()
+        return [replace(e, **changes) if g in targets else e
+                for g, e in enumerate(self.project.alpha_edits)]
+
+    def _preview_alpha(self, changes: dict) -> None:
+        if self.project is not None:
+            self._preview_edits = self._edited_alpha(changes)
             self.request_render()
 
-    def _commit_alpha(self) -> None:
-        self._preview_settings = None
-        self._change_alpha(**self.alpha_panel.values())
+    def _commit_alpha(self, changes: dict) -> None:
+        """One undo step, unless nothing changes."""
+        self._preview_edits = None
+        p = self.project
+        if p is not None and self._edited_alpha(changes) != p.alpha_edits:
+            targets = self._targets()
+            self._change(lambda: p.set_alpha_edit(targets, **changes), background=self._is_big())
 
     # ------------------------------------------------------------- help ----
 
@@ -1313,6 +1356,7 @@ HELP_TEXT = """\
    into up to 8 channels automatically.
 
 2. Adjust the channels on the left:
+   - Channels: how many to sort the colors into. This replaces your edits.
    - Merge Channel / Split Channel.
    - Hover a color swatch to see it bigger, click it to highlight its pixels,
      right-click it to move it to another channel.
@@ -1323,15 +1367,17 @@ HELP_TEXT = """\
 
 3. The tabs at the top right show the Original, the Color Map (the mask), the
    Reconstruction (the final look) and the Alpha. Turn on several to compare
-   them, and drag a tab to change the order. Click a pixel in the Original to highlight its color, or in the
-   other views to select its channel. Shift+click selects several. Click it
-   again, beside the image, or press Esc to deselect.
+   them, and drag a tab to change the order. Click a pixel in the Original to
+   highlight its color, or in the other views to select its channel.
+   Shift+click selects several. Click it again, beside the image, or press Esc
+   to deselect.
 
 4. The toolbar beside the tabs works on the whole image: import, export, undo,
    select similar colors or a box, list all colors, say what the alpha means.
-   Other tools are on the view they change: the number of channels and the
-   detail on the Color Map, Color Shift on the Reconstruction, the cutoff on
-   the Alpha view. Hover a tool to see what it does.
+   Other tools are on the view they change: the detail on the Color Map, Color
+   Shift on the Reconstruction, the cutoff and the alpha edits on the Alpha
+   view. Color Shift and Alpha edits change the selected channels, or all if
+   none is selected. Hover a tool to see what it does.
 
 5. File > Export (Ctrl+E). Import the _mask image into Unreal and paste each
    channel's color code into its material parameter.

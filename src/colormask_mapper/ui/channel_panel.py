@@ -68,6 +68,11 @@ def badge_icon(slot: str) -> QIcon:
     return W.dot_icon(BADGE[slot], slot, letter_color(slot), FONT_LETTER)
 
 
+def all_badge_icon() -> QIcon:
+    """The badge for "all channels": an A on a pie of all the channel colors."""
+    return W.dot_icon([BADGE[slot] for slot in "RYGCBMKW"], "A", "#ffffff", FONT_LETTER)
+
+
 def add_channel(menu: QMenu, slot: str, text: str = "") -> QAction:
     """Add a channel to a menu. Every menu that lists channels uses this, so
     they all show the colored badges."""

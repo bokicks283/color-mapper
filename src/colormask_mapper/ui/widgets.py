@@ -22,11 +22,13 @@ Qt basics used throughout
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from functools import lru_cache
 
+import numpy as np
 from PySide6.QtCore import (QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt,
                             Signal)
-from PySide6.QtGui import (QColor, QEnterEvent, QFont, QFontMetrics, QIcon, QMouseEvent, QPainter, QPaintEvent,
+from PySide6.QtGui import (QColor, QEnterEvent, QFont, QFontMetrics, QIcon, QImage, QMouseEvent, QPainter, QPaintEvent,
                            QPainterPath, QPen, QPixmap, QResizeEvent)
 from PySide6.QtWidgets import (QAbstractScrollArea, QCheckBox, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
                                QLayout, QLayoutItem, QMenu, QPushButton, QScrollArea, QSizePolicy,
@@ -237,24 +239,71 @@ def card(kind: str = "dark") -> QFrame:
     return f
 
 
-def paint_letter(p: QPainter, box: QRectF, text: str, color: QColor, family: str) -> None:
-    """Draw ``text`` exactly in the middle of ``box``.
+LETTER_PULL = 0.5        # 0: center a letter by its outline box, 1: by its weight
 
-    ``drawText`` centers the *line*, which includes the room above and below
-    letters and the gap beside them, and those differ per letter. So we take
-    the letter's outline as a shape and center that.
-    """
+
+def _letter_path(text: str, family: str, size: int) -> QPainterPath:
     f = QFont(family)
     f.setBold(True)
-    f.setPixelSize(max(8, int(box.height() * 0.66)))
+    f.setPixelSize(size)
     path = QPainterPath()
     path.setFillRule(Qt.FillRule.WindingFill)    # (the fonts' strokes overlap)
     path.addText(QPointF(0, 0), f, text)
-    p.fillPath(path.translated(box.center() - path.boundingRect().center()), color)
+    return path
 
 
-def dot_icon(color: str, text: str, text_color: str, family: str = FONT_UI) -> QIcon:
-    """The round letter badge as an icon, e.g. for menu entries."""
+@lru_cache(maxsize=64)                           # (remembers the answer for each letter)
+def letter_lean(text: str, family: str) -> tuple[float, float]:
+    """How far the "weight" of a letter (the average position of its ink) is
+    from the middle of its outline box, as a fraction of the font size.
+
+    The K has its thick stem on the left, so its weight is left of the middle.
+    To measure that, the letter is drawn large and its pixels are averaged.
+    """
+    size = 200
+    path = _letter_path(text, family, size)
+    box = path.boundingRect()
+    if box.isEmpty():
+        return 0.0, 0.0
+    img = QImage(int(box.width()) + 2, int(box.height()) + 2, QImage.Format.Format_Grayscale8)
+    img.fill(0)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.fillPath(path.translated(-box.topLeft()), QColor("white"))
+    p.end()
+    ink = np.frombuffer(img.constBits(), np.uint8).reshape(img.height(), img.bytesPerLine())
+    ink = ink[:, :img.width()].astype(np.float64)
+    ys, xs = np.mgrid[:img.height(), :img.width()] + 0.5         # (the middle of each pixel)
+    total = ink.sum()
+    return (float((ink * xs).sum() / total - box.width() / 2) / size,
+            float((ink * ys).sum() / total - box.height() / 2) / size)
+
+
+def paint_letter(p: QPainter, box: QRectF, text: str, color: QColor, family: str,
+                 edge: QColor | None = None) -> None:
+    """Draw ``text`` so it looks centered in ``box``.
+
+    ``drawText`` centers the *line*, which includes the room above and below
+    letters and the gap beside them, and those differ per letter. So we take
+    the letter's outline as a shape. Centering its outline box still looks
+    off: a K seems too far left and a Y too high, because that's where most of
+    their ink is. Centering the ink goes too far the other way. So the letter
+    goes between the two (``LETTER_PULL``). ``edge`` draws an outline around it.
+    """
+    size = max(8, int(box.height() * 0.66))
+    path = _letter_path(text, family, size)
+    lean_x, lean_y = letter_lean(text, family)
+    middle = path.boundingRect().center() + QPointF(lean_x, lean_y) * size * LETTER_PULL
+    path.translate(box.center() - middle)
+    if edge is not None:
+        p.strokePath(path.simplified(), QPen(edge, size * 0.22, Qt.PenStyle.SolidLine,
+                                             Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.fillPath(path, color)
+
+
+def dot_icon(color: str | Sequence[str], text: str, text_color: str, family: str = FONT_UI) -> QIcon:
+    """The round letter badge as an icon, e.g. for menu entries. Several
+    colors are shown like the pieces of a pie."""
     d, ratio = theme.current()[1].px(22), 3      # drawn at 3x: sharp on every screen
     pix = QPixmap(d * ratio, d * ratio)
     pix.fill(Qt.GlobalColor.transparent)
@@ -262,9 +311,22 @@ def dot_icon(color: str, text: str, text_color: str, family: str = FONT_UI) -> Q
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     box = QRectF(pix.rect()).adjusted(1, 1, -1, -1)
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(color))
-    p.drawEllipse(box)
-    paint_letter(p, box, text, QColor(text_color), family)
+    if isinstance(color, str):
+        p.setBrush(QColor(color))
+        p.drawEllipse(box)
+        paint_letter(p, box, text, QColor(text_color), family)
+    else:
+        whole = 360 * 16                         # (Qt counts angles in 1/16 degree)
+        for i, piece in enumerate(color):
+            start = whole * i // len(color)
+            p.setBrush(QColor(piece))
+            p.drawPie(box, 90 * 16 - start, -(whole * (i + 1) // len(color) - start))
+        # A thin ring, or a black piece on a dark menu would look like a gap.
+        p.setPen(QPen(QColor("#a0a0a0"), ratio))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(box.adjusted(ratio / 2, ratio / 2, -ratio / 2, -ratio / 2))
+        # A dark edge: the letter lies on light and dark pieces.
+        paint_letter(p, box, text, QColor(text_color), family, edge=QColor("#141414"))
     p.end()
     pix.setDevicePixelRatio(ratio)
     return QIcon(pix)
@@ -297,6 +359,28 @@ def show_bar_on_hover(area: QAbstractScrollArea) -> None:
     """Show the vertical scrollbar only while the mouse is over ``area``. It
     keeps its space, so nothing moves when it appears."""
     _HoverBar(area)
+
+
+class RoundToolTips(QObject):
+    """Gives every tooltip of the app really rounded corners.
+
+    Qt shows all tooltips in one small window that it creates when needed
+    (its class is called ``QTipLabel``, and it isn't part of the public API).
+    For the corners to be round, that window has to be see-through, like
+    :class:`RoundMenu`, and that must be set before it's first shown. So this
+    object watches for new widgets: Qt sends every widget a ``Polish`` event
+    once, before it appears. The look itself is in the stylesheet.
+
+    Install it on the application with ``app.installEventFilter(...)``.
+    """
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Polish and isinstance(obj, QWidget) and \
+                obj.metaObject().className() == "QTipLabel":
+            obj.setWindowFlags(obj.windowFlags() | Qt.WindowType.FramelessWindowHint |
+                               Qt.WindowType.NoDropShadowWindowHint)
+            obj.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        return False                             # not handled: Qt does the rest as always
 
 
 class RoundMenu(QMenu):
@@ -628,6 +712,11 @@ class LabeledSlider(PillGroup):
         self.slider.setValue(round(value * self._steps_per_unit))
         self.slider.blockSignals(False)
         self._show_value()
+
+    def show_mixed(self) -> None:
+        """The things this slider changes have different values. (Moving it
+        shows the new value, which is then the same for all.)"""
+        self.value_label.setText("mixed")
 
     def _show_value(self) -> None:
         self.value_label.setText(f"{self.value():.{self._decimals}f}{self._suffix}")

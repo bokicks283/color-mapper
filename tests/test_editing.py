@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 from colormask_mapper import palette
-from colormask_mapper.core import ColorMaskProject, Settings
+from colormask_mapper.core import AlphaEdit, ColorMaskProject, Settings
 from conftest import TWELVE, make_stripes
 
 
@@ -153,35 +153,33 @@ def test_picked_colors_follow_their_channel(proj):
 def test_undo_restores_colors_and_alpha_but_not_the_file_type(proj):
     before = proj.snapshot()
     proj.set_output_color(0, (1, 2, 3))
-    proj.set_alpha_options(strength=50, invert=True)
+    proj.set_alpha_edit(strength=50, invert=True)
     proj.auto_group(k=3)
     assert proj.output_colors == [None] * 3                # Auto Assign drops picked colors
     proj.settings.image_format = "tga"
     proj.restore(before)
     assert proj.num_groups == 8 and not proj.is_color_edited(0)
-    assert not proj.settings.alpha_edited and proj.settings.k == 8
+    assert not proj.alpha_edited and proj.settings.k == 8
     assert proj.settings.image_format == "tga"
     assert proj.total_counted == proj.width * proj.height
 
 
 def test_project_file_keeps_picked_colors_and_old_files_load(proj, tmp_path, twelve_color_image):
     proj.set_output_color(2, (10, 200, 30))
-    proj.set_alpha_options(strength=80)
+    proj.set_alpha_edit(strength=80)
     path = tmp_path / "a.cmproj.json"
     proj.save_project(path)
     again = ColorMaskProject(twelve_color_image)
     again.apply_project(path)
     assert again.output_rgb(2) == (10, 200, 30) and not again.is_color_edited(0)
-    assert again.settings.alpha_strength == 80
+    assert again.alpha_edits == [AlphaEdit(80)] * again.num_groups
 
     old = json.loads(path.read_text(encoding="utf-8"))      # as written by v0.2.0
     for grp in old["groups"]:
-        del grp["output_hex"], grp["original_hex"]
-    for key in ("alpha_strength", "alpha_contrast", "alpha_invert"):
-        del old["settings"][key]
+        del grp["output_hex"], grp["original_hex"], grp["alpha_edits"]
     again.apply_project(old)
     assert again.output_colors == [None] * again.num_groups
-    assert not again.settings.alpha_edited
+    assert not again.alpha_edited
 
 
 def test_color_shift():
@@ -198,7 +196,9 @@ def test_color_shift():
 
 def alpha_project():
     alpha = np.tile(np.repeat(np.array([0, 64, 128, 255], np.uint8), 18), (10, 1))
-    return ColorMaskProject(make_stripes(TWELVE, alpha=alpha))
+    p = ColorMaskProject(make_stripes(TWELVE, alpha=alpha))
+    p.auto_group()
+    return p
 
 
 @pytest.mark.parametrize("options, expected", [
@@ -211,7 +211,7 @@ def alpha_project():
 ])
 def test_alpha_edits(options, expected):
     p = alpha_project()
-    p.set_alpha_options(**options)
+    p.set_alpha_edit(**options)
     assert p.alpha_channel()[0, ::18].tolist() == expected
     assert p.rgba[0, ::18, 3].tolist() == [0, 64, 128, 255]      # the original is untouched
     p.auto_group()
@@ -222,7 +222,7 @@ def test_cutoff_uses_the_edited_alpha():
     p = alpha_project()
     p.set_alpha_options(alpha_threshold=100)
     assert p.total_counted == 10 * 36
-    p.set_alpha_options(strength=200)
+    p.set_alpha_edit(strength=200)
     assert p.total_counted == 10 * 54
     p.set_alpha_options(mode="ignore")
     assert p.total_counted == 10 * 72 and (p.alpha_channel() == 255).all()
@@ -230,8 +230,8 @@ def test_cutoff_uses_the_edited_alpha():
 
 def test_bad_alpha_values_change_nothing(proj):
     with pytest.raises(ValueError):
-        proj.set_alpha_options(strength=999)
-    assert proj.settings.alpha_strength == 100
+        proj.set_alpha_edit(strength=999)
+    assert not proj.alpha_edited
 
 
 # ----------------------------------------------------------- export choices --

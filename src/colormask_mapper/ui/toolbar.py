@@ -20,7 +20,6 @@ from PySide6.QtGui import (QColor, QKeyEvent, QMouseEvent, QPainter, QPainterPat
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QFrame, QHBoxLayout, QPushButton,
                                QWidget)
 
-from ..core import MAX_GROUPS
 from . import theme
 from . import widgets as W
 
@@ -249,8 +248,6 @@ class ViewTools:
     """Creates the tools that belong to one view. ``by_view`` says which is where."""
 
     def __init__(self):
-        self.k_stepper = W.Stepper("Channels:", 1, MAX_GROUPS, 8,
-                                   tooltip="How many channels Auto Assign creates")
         self.detail = W.LabeledSlider(
             "Detail:", 2.0, 0.1, 1.0,
             tooltip="Lower keeps more detail (grain, borders).\nHigher keeps channel colors "
@@ -269,7 +266,7 @@ class ViewTools:
         self.alpha_button = W.pill("Alpha edits", tooltip="Strength, contrast and invert for the "
                                                           "image's transparency")
         self.by_view: dict[str, tuple[QWidget, ...]] = {
-            "Color Map": (self.k_stepper, self.detail, self.auto_button),
+            "Color Map": (self.detail, self.auto_button),
             "Reconstruction": (self.shift_button, self.reset_button),
             "Alpha": (self.cutoff, self.alpha_button)}
 

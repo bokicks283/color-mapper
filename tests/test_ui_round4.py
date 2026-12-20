@@ -12,6 +12,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from conftest import TWELVE, make_stripes
+from colormask_mapper.ui.main_window import change_text
 from test_ui_round3 import NONE, SHIFT, open_image, wait_idle, win  # noqa: F401
 from test_ui_round3b import half_clear, mouse
 
@@ -45,14 +46,23 @@ def test_selection_bar_one_pixel_and_cutoff(open_image):
     assert bar_text(win) == "1 color, 60 pixels (9.09%)"
 
 
+@pytest.mark.parametrize("kept, text", [(0.839, "\u221216.1%"), (1.12, "+12.0%"), (1.0, "0.0%"),
+                                        (0.9999, "0.0%")])
+def test_contrast_is_shown_as_a_change(win, kept, text):
+    win.fidelity = {**win.fidelity, "contrast_kept": kept}
+    win.show_status()
+    assert f"Contrast {text}" in [pill.text() for pill in win.status.pills]
+
+
 def test_status_pills(win):
     bar, p = win.status, win.project
     f = p.fidelity_report()
     texts = [pill.text() for pill in bar.pills if not pill.isHidden()]
-    assert texts[1:] == ["72\u00d710, 720 pixels, 12 colors", "8 channels",
-                         f"Detail kept {f['edges_kept']:.1%}", f"Contrast {f['contrast_kept']:.1%}",
-                         f"Color error {f['mean_delta_e']:.2f}", f"95% under {f['p95_delta_e']:.2f}"]
-    assert [bool(pill.toolTip()) for pill in bar.pills] == [True, False] + [True] * 5
+    assert texts[1:] == ["72\u00d710, 720 pixels, 12 colors, 8 channels",
+                         f"Detail kept {f['edges_kept']:.1%}",
+                         f"Contrast {change_text(f['contrast_kept'] - 1)}",
+                         f"Color error \u0394E {f['mean_delta_e']:.2f}, worst 5%: {f['p95_delta_e']:.2f}+"]
+    assert [bool(pill.toolTip()) for pill in bar.pills] == [True, False] + [True] * 3
     win.set_status("Saved")
     assert bar.text() == "Saved" and not bar.has_pills()
     win._on_colors_clicked(np.array([0]), NONE)           # one color: about that color
@@ -66,7 +76,7 @@ def test_status_pills(win):
 def test_status_pills_while_measuring(win):
     win.fidelity = {}
     win.show_status()
-    assert len(re.findall(r"\.\.\.", win.status.text())) == 4
+    assert len(re.findall(r"\.\.\.", win.status.text())) == 3
 
 
 def test_status_pills_wrap_inside_the_bar(win, qtbot):
@@ -230,7 +240,7 @@ def test_each_tool_is_in_its_place(win, qtbot):
     for b in (t.import_button, t.export_button, t.undo_button, t.redo_button, t.similar_button,
               t.box_button, t.colors_button, t.fit_button, t.split_button, t.alpha_mode):
         assert t.isAncestorOf(b) and b.isVisible()
-    places = {"Original": (), "Color Map": (v.k_stepper, v.detail, v.auto_button),
+    places = {"Original": (), "Color Map": (v.detail, v.auto_button),
               "Reconstruction": (v.shift_button, v.reset_button),
               "Alpha": (v.cutoff, v.alpha_button)}
     for name in ("Color Map", "Reconstruction", "Alpha", "Original"):
@@ -289,7 +299,7 @@ def test_edit_menu_turns_on_the_view(win, qtbot):
 def test_slider_pills_light_up_only_under_the_mouse(win, qtbot):
     turn_on(win, qtbot, "Color Map")
     pal = win.prefs.palette()
-    for pill in (win.view_tools.detail, win.view_tools.k_stepper):
+    for pill in (win.view_tools.detail, win.k_stepper):
         def back() -> str:
             return pill.grab().toImage().pixelColor(pill.width() // 2, 2).name()
         assert back() == pal.button

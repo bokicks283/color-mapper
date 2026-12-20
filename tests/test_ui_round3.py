@@ -80,20 +80,6 @@ def test_slider_handles_are_round_at_every_size(qtbot, percent):
     assert 0.70 < box.mean() < 0.90                   # a circle fills 79% of its square
 
 
-@pytest.mark.parametrize("letter", palette.SLOT_KEYS)
-@pytest.mark.parametrize("size", [22, 31, 34, 48])
-def test_badge_letters_are_centered(qtbot, letter, size):
-    dot = W.ColorDot("#000000", size, letter, "#ffffff", font_family=theme.FONT_LETTER)
-    qtbot.addWidget(dot)
-    dot.setStyleSheet("background: #000000;")
-    ink = pixels(dot.grab().toImage())[..., 0] > 100
-    inner = np.zeros_like(ink)
-    inner[3:-3, 3:-3] = True                          # (not the edge of the circle)
-    ys, xs = np.nonzero(ink & inner)
-    assert abs((xs.min() + xs.max()) / 2 - (size - 1) / 2) <= 1
-    assert abs((ys.min() + ys.max()) / 2 - (size - 1) / 2) <= 1
-
-
 # --------------------------------------------------------------- scrollbars ------
 
 def hover(widget, on: bool) -> None:

@@ -272,7 +272,8 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     QMainWindow, #CentralWidget {{ background: {p.window}; }}
     QToolTip {{
         background: {p.button}; color: {p.button_text};
-        border: none; padding: {m.px(4)}px {m.px(8)}px;
+        border: 1px solid {p.mid}; border-radius: {m.px(10)}px;   /* (see widgets.RoundToolTips) */
+        padding: {m.px(1)}px {m.px(5)}px;     /* (Qt adds the 5 once more on every side) */
     }}
 
     /* ---- pills: one look normally, the "active" one when hovered, pressed or on ---- */
