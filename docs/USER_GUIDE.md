@@ -34,7 +34,8 @@ Tools that matter for all views are in the toolbar beside the tabs. Tools that b
 | Where | Tools |
 |---|---|
 | Toolbar | Import, Export, Undo, Redo, [Select similar, Box select](#selecting), [All colors](#all-colors), [Fit, Split](#views), [what the alpha means](#alpha) |
-| **Color Map** view | [number of channels, Detail, Auto Assign](#auto-assign) |
+| Above the channel list | [number of channels](#auto-assign) |
+| **Color Map** view | [Detail, Auto Assign](#auto-assign) |
 | **Reconstruction** view | [Color Shift, Reset colors](#changing-colors) |
 | **Alpha** view | [Cutoff, Alpha edits](#cutoff-and-edits) |
 
@@ -71,9 +72,9 @@ The order follows the tabs, from left to right. **Drag a tab** to move its view 
 
 Importing a texture runs Auto Assign once. It sorts all colors into channels and, where it can, keeps colors that sit next to each other (grain, borders, scratches) apart. These tools sort them again:
 
-- **Channels:** how many to create, 1 to 8.
-- **Detail:** lower keeps more detail, higher keeps each channel's color closer to the original colors. 1.0 balances both.
-- **Auto Assign:** sorts again with the current settings.
+- **Channels** (above the channel list): how many to create, 1 to 8. After you merge or split, it still shows the number for Auto Assign. The bar at the bottom shows how many there are now.
+- **Detail** (on the Color Map view): lower keeps more detail, higher keeps each channel's color closer to the original colors. 1.0 balances both.
+- **Auto Assign** (beside it): sorts again with the current settings.
 
 Each of these replaces your own channel edits and channel colors. **Ctrl+Z** brings them back.
 
@@ -82,11 +83,13 @@ The bar at the bottom shows how good the result is. Hover a number for an explan
 | Number | Meaning |
 |---|---|
 | Detail kept | how many of the differences between neighboring pixels survive. Invisible ones count too, so a noisy texture can score low and still look good |
-| Contrast | how strong those differences are, compared to your texture. 100% is the same overall |
-| Color error | how far colors are off on average. Below about 1 you can't see it |
-| 95% under | 95% of the pixels are off by less than this. If it's much higher than the average, some areas are clearly off |
+| Contrast | how much stronger or weaker those differences got. 0% is the same overall, minus looks flatter, plus looks harsher |
+| Color error ΔE | how far colors are off on average. Below about 1 you can't see it |
+| worst 5% | the worst 5% of the pixels are off by this much or more. If it's much higher than the average, some areas are clearly off |
 
-They compare your texture with the Reconstruction in the channels' original colors, so picking other colors doesn't change them.
+**Why can contrast go up?** Two neighboring pixels that are nearly the same color can end up in two channels with very different colors. That makes their difference bigger than it was. Neighbors that end up in the same channel lose their difference, which makes contrast go down. Both happen in one image and can cancel out, so also look at Detail kept.
+
+All of these compare your texture with the Reconstruction in the channels' original colors, so picking other colors doesn't change them.
 
 ## Channels
 
@@ -169,7 +172,7 @@ Every channel starts with the average of its original colors. If you change that
 - The letter badges show which channels change. Click them, or select channels in the main window. With nothing selected, all channels change.
 - **Tint** mixes in the color of the round swatch. Click the swatch to pick another color.
 - **Hue**, **Saturation** and **Brightness** change the existing colors.
-- **Apply** keeps the result, **Cancel** drops it. Nothing is dimmed while this window is open, so you see the real colors.
+- **Apply** keeps the result, **Cancel** drops it. If only some channels change, the rest stays dimmed, as with any selection.
 
 **Back to the original, solid color:** right-click a hex card. **Reset colors** on the Reconstruction view does it for the selected channels, or for all if none is selected.
 
@@ -195,14 +198,27 @@ These two are on the Alpha view and only work in Transparency mode:
 
 - **Cutoff:** pixels with less alpha than this are treated as empty. They don't count when colors are sorted into channels or coverage is measured, but they keep their alpha in the mask. 0 counts every pixel.
 - **Alpha edits** opens a small panel:
-  - **Strength** makes the image more transparent (below 100%) or more solid (above).
+  - The letter badges show **which channels change**. Click them, or select channels before you open the panel. With nothing selected, all channels change.
+  - **Strength** makes them more transparent (below 100%) or more solid (above).
   - **Contrast** pushes values towards fully solid or fully transparent. Below 0 it evens them out.
   - **Invert** swaps transparent and solid.
-  - **Reset** undoes all three.
+  - **Reset** undoes all three, for the channels that are lit.
+  - While the panel is open, only the Alpha view dims the other channels, so you see the real transparency in the other views.
+  - `mixed` means the lit channels have different values. Moving that slider gives them all the same one; their other values stay as they are.
 
 ![The Alpha edits panel](images/alpha_panel.png)
 
 Your texture file is never changed.
+
+Each channel keeps its own alpha edits. When the channels themselves change:
+
+| You... | The alpha edits |
+|---|---|
+| move a color to another channel | the color takes over that channel's edits |
+| merge channels | the channel you merge into keeps its edits |
+| split a channel | both halves keep them, so the picture stays the same |
+| make a new channel from colors | it keeps them if those colors all had the same ones, else it starts without |
+| use Auto Assign, Channels or Detail | they stay if all channels have the same ones. If not, they're reset, because the old channels are gone. **Ctrl+Z** brings them back |
 
 ### Transparent colors
 

@@ -66,10 +66,11 @@ Where things are in the code, how they work together, and where to add something
 | `group_slot` | for every group, its mask color |
 | `output_colors` | for every group, the color the user picked, or `None` |
 | `output_alpha` | for every group, how solid its color is (255 = fully) |
+| `alpha_edits` | for every group, how its transparency is changed (`AlphaEdit`) |
 | `order` | the groups in the order the editor shows them. Nothing that's exported depends on it |
-| `settings` | alpha edits, detail, export type and so on |
+| `settings` | alpha mode and cutoff, detail, export type and so on |
 
-An edit only changes the last six. That makes edits fast, and an undo step (`Snapshot`) small.
+An edit only changes the last seven. That makes edits fast, and an undo step (`Snapshot`) small.
 
 ## What happens when you edit
 
@@ -85,7 +86,7 @@ Two rules keep this simple:
 - **The project is the only copy of the data.** Windows read from it and never keep their own version.
 - **Every change goes through `MainWindow._change`.** That's what makes undo, the unsaved-changes question and the redraw work.
 
-**Live previews** (Color Shift, the picker, the Alpha panel) don't change the project. They pass temporary colors or settings to `render_input`. Only Apply or OK makes an edit, so Cancel has nothing to undo.
+**Live previews** (Color Shift, the picker, the Alpha panel) don't change the project. They pass temporary colors or alpha edits to `render_input`. Only Apply or OK makes an edit, so Cancel has nothing to undo.
 
 ## Background work
 
@@ -124,9 +125,11 @@ Slow work would freeze the window, so it runs on other threads. The main window 
 
 **A new tool:** create it in `toolbar.py`, with a tooltip. If it matters for all views, put it in one of the groups of `ToolBar`. If it belongs to one view, put it in `ViewTools` and list it under that view in `by_view`. Connect it in `MainWindow._build_toolbar`, and decide in `_sync_actions` when it's available and what its tooltip says when it isn't.
 
-**A new use for the alpha:** add a mode to `ALPHA_MODES` in `core.py`. `Settings.mask_alpha` and `view_alpha` decide what it does to the mask and the views. Describe it in `ALPHA_TIPS` in `toolbar.py`.
+**A new use for the alpha:** add a mode to `ALPHA_MODES` in `core.py`. `mask_alpha_table` and `view_alpha_table` decide what it does to the mask and the views. Describe it in `ALPHA_TIPS` in `toolbar.py`.
 
 **A new view:** add it to `TABS` in `main_window.py` and draw it in `render.py`. The grid in `viewport.places` has room for four.
+
+**A tool that works on the selected channels or on all:** show a `ChannelBadges` row (`color_tools.py`) and use `MainWindow._targets()`, like Color Shift and Alpha edits do.
 
 **A menu that lists channels:** use `add_channel` from `channel_panel.py`, in the order of `project.order`, so the entries have their colored badges.
 
@@ -139,14 +142,16 @@ Slow work would freeze the window, so it runs on other threads. The main window 
 | `test_palette.py` | color math |
 | `test_core.py`, `test_detail.py` | sorting, the basic edits, export |
 | `test_editing.py` | moving and finding colors, shades, channel colors, alpha, export choices |
+| `test_alpha_per_channel.py` | alpha edits for each channel, in the engine and in the panel |
 | `test_alpha_and_order.py` | alpha modes, opacity, the order of channels, names of exported files |
 | `test_image_io.py` | image types and big images |
 | `test_cli_updater.py` | the command line and updating, without the internet |
 | `test_ui_shell.py`, `test_ui_editor.py` | the window, views and channel panel |
 | `test_ui_selection.py` | clicking, Shift, the tools, the color window |
-| `test_ui_round3.py` | round handles, centered letters, hover scrollbars, size shortcuts, highlighting |
+| `test_ui_round3.py` | round handles, hover scrollbars, size shortcuts, highlighting |
 | `test_ui_round3b.py` | toolbars, tooltips, all colors, dragging channels, transparency, color codes, export names |
 | `test_ui_round4.py` | status bar, layout of the views, dragging tabs, tools on the views |
+| `test_ui_round5.py` | rounded tooltips, letters on the badges, the channel count in the sidebar |
 | `test_ui_tools.py` | picker, Color Shift, alpha, export, project files |
 
 Tests use images generated in code. **Never add real game textures to the repository.**

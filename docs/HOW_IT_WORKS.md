@@ -150,7 +150,7 @@ The cost table is built in one go with broadcasting (`means[rows[:, None]] - mea
 The CLI, the GUI status bar and `_colors.json` all report:
 - **color error**: per-pixel ΔE between original and reconstruction (mean, and the value 95% of pixels stay under). Below ~1 is invisible.
 - **detail kept**: of the neighbor pairs that differ in the original, the share that still differ.
-- **contrast kept**: total neighbor ΔE after ÷ before.
+- **contrast kept**: total neighbor ΔE after ÷ before. It can be more than 100%: similar neighbors that land in channels with very different colors differ more than before. The files and the command line show this number; the editor shows the change instead (83.9% is `−16.1%`).
 
 ### 4e. Weighted k-means (`weighted_kmeans`)
 Still used for the big-image pre-reduce and for **split**.
@@ -208,19 +208,21 @@ Both return color *indices*. That's all the selection stores, so it doesn't matt
 ### 6d. Shades (`shades`)
 Thousands of swatches per channel would be slow and useless, so the panel shows at most 24 bundles of similar colors. Lab space is divided into small cubes, and colors in the same cube form one shade. If there are too many shades, the cubes grow by 30% and it tries again. Each round works on the previous round's shades, not on all colors, so even 100,000 colors take only a moment. This is for display only and never touches `labels`.
 
-### 6e. Alpha (`Settings.alpha_table`)
+### 6e. Alpha (`AlphaEdit`)
 Alpha has only 256 possible values. So invert, contrast and strength are worked out 256 times, not once per pixel, and stored in a table. Applying them is one lookup: `table[alpha]`. The pixels in `rgba` are never changed, so every slider can always go back.
 
-The cutoff compares the *edited* alpha, so changing it also changes which pixels count (section 3).
+**Each channel has its own edits** (`alpha_edits`, one `AlphaEdit` per group), so there's one table per channel: `tables[group, alpha]`. If all channels have the same edits, which is the usual case, a single table does. That's faster, because the pixels' groups aren't needed (`look_up_alpha` handles both).
 
-There are two such tables, because the alpha has two jobs: `mask_alpha` gives what's written to the mask, `view_alpha` how solid a pixel looks. They're the same for transparency. For data, the first changes nothing and the second is always 255.
+The cutoff compares the *edited* alpha, so changing it also changes which pixels count (section 3). If the channels' edits differ, even moving a color to another channel can do that. Counting looks at every pixel, so `_sync_counts` first compares the edits of every *color* with those at the last count, and only counts again if one changed.
+
+There are two kinds of tables, because the alpha has two jobs: `mask_alpha_table` gives what's written to the mask, `view_alpha_table` how solid a pixel looks. They're the same for transparency. For data, the first changes nothing and the second is always 255.
 
 A channel's opacity works the same way, with one row per channel: `fade_table[group, alpha]` is the alpha multiplied by the group's opacity.
 
 **Alpha per color (`color_alpha`).** The swatches show each color's average alpha. `np.bincount` with the alpha as *weights* adds it up per color in one pass, and dividing by the pixel counts gives the average. Pixels below the cutoff are left out, because many textures fill their empty areas with some color at alpha 0, which would drag that color's average down.
 
 ### 6f. Undo and redo (`snapshot`, `restore`)
-A `Snapshot` holds copies of everything an edit can change: `labels`, `group_slot`, `output_colors` and `settings`. There's one entry per *color*, not per pixel, so a snapshot is small even for an 8k texture.
+A `Snapshot` holds copies of everything an edit can change: `labels`, `settings`, and the lists with one entry per group. There's one entry per *color*, not per pixel, so a snapshot is small even for an 8k texture.
 
 The window keeps two stacks. Undo pushes the current state on the redo stack and restores the last one from the undo stack; redo does the opposite. A new edit clears the redo stack. "Unsaved changes" uses the same idea: the current state is compared with the one that was last saved.
 
@@ -234,7 +236,7 @@ The window keeps two stacks. Undo pushes the current state on the redo stack and
   - Pillow writes BMP without alpha, so `export()` refuses BMP for an image that isn't solid *before* writing any file, rather than silently making them opaque.
   - The reports name the mask file (`"mask_file"` in the JSON, a `Mask:` line in the .txt).
 - **Choosing files:** `export()` has one `save_...` switch per file. The editor's Export window turns on what's ticked (`EXPORT_FILES` in `dialogs.py`); the CLI keeps the defaults, so old scripts get the same files as before.
-- `project_dict()` saves the *mapping* as `slot → list of hex colors`, plus picked channel colors (`output_hex`), opacity, the display order and the settings. [File formats](FILE_FORMATS.md) lists every field.
+- `project_dict()` saves the *mapping* as `slot → list of hex colors`, plus picked channel colors (`output_hex`), opacity, alpha edits, the display order and the settings. [File formats](FILE_FORMATS.md) lists every field.
   - Older projects lack newer settings: 0.1.x has no `detail_balance`, 0.2.x no `image_format` or alpha edits. `apply_project()` only passes the settings it knows to `Settings(...)`, so missing ones get their defaults. The saved groups are applied exactly as stored, so old projects give the same mask.
   - `apply_project()` re-applies it, matching exact colors with a binary search (`np.searchsorted` on the packed integers).
   - Colors that aren't in the saved mapping go to the group of the nearest saved color in Lab.

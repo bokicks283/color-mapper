@@ -77,6 +77,7 @@ It lists at most 16 original colors per channel. A color you changed has `(edite
 | `used` | `false` if no channel has this mask color. The fields below are then missing |
 | `hex`, `srgb` | the channel's color, as hex and as `[r, g, b]` from 0 to 255 |
 | `alpha` | the channel's opacity, 0 to 255 (255 = solid) |
+| `alpha_edits` | how the channel's transparency was changed, see [below](#alpha-edits) |
 | `linear` | the same color as linear floats, for Unreal's `LinearColor` |
 | `original_hex` | the average of the original colors |
 | `edited` | `true` if the channel's color was changed |
@@ -97,6 +98,7 @@ It lists at most 16 original colors per channel. A color you changed has `(edite
    "output_hex": null,
    "original_hex": "B64131",
    "output_alpha": 255,
+   "alpha_edits": { "strength": 100, "contrast": 0, "invert": false },
    "position": 0,
    "colors": ["BE4834", "B03A2E", "9B3B2A", "902F25"]
   }
@@ -110,6 +112,7 @@ It lists at most 16 original colors per channel. A color you changed has `(edite
 - `colors` lists the channel's original colors. This is what decides which color belongs where.
 - `output_hex` is the color you picked for the channel, or `null` if you didn't change it.
 - `output_alpha` is the channel's opacity, 0 to 255.
+- `alpha_edits` is how the channel's transparency is changed, see [below](#alpha-edits).
 - `position` is where the editor shows the channel in its list, starting at 0.
 - `original_hex` is only there for people and scripts to read. Loading ignores it.
 - `source` is the texture's path as it was opened, so **it can contain folder names from your PC**. Loading ignores it.
@@ -126,7 +129,16 @@ Projects from older versions still load. Settings they don't have get their defa
 | `alpha_threshold` | 0 to 255 | the alpha cutoff |
 | `alpha_mode` | `transparency`, `data`, `ignore` | what the alpha means |
 | `ignore_alpha` | true / false | `true` if `alpha_mode` is `ignore`. Written for older scripts, and read only if `alpha_mode` is missing |
-| `alpha_strength` | 0 to 200 | percent, 100 = unchanged |
-| `alpha_contrast` | -100 to 100 | 0 = unchanged |
-| `alpha_invert` | true / false | swap transparent and solid |
 | `image_format` | `png`, `tga`, `bmp`, `tiff` | export type |
+
+## Alpha edits
+
+Each channel has its own:
+
+| Field | Values | Meaning |
+|---|---|---|
+| `strength` | 0 to 200 | percent, 100 = unchanged |
+| `contrast` | -100 to 100 | 0 = unchanged |
+| `invert` | true / false | swap transparent and solid |
+
+They only work if `alpha_mode` is `transparency`. Test builds before 0.3.0 had one set for the whole image, in `settings`, as `alpha_strength`, `alpha_contrast` and `alpha_invert`. Loading gives those values to every channel.

@@ -15,7 +15,7 @@ Version numbers are MAJOR.MINOR.PATCH: the last number goes up for fixes, the mi
 - **Channel colors:** pick a channel's output color, or use Color Shift to change tint, hue, saturation and brightness of one or more channels.
 - **Opacity** for each channel's color. It goes into the color code, and into the mask if you want.
 - **Color codes** with or without `#` and alpha digits, as you prefer.
-- **Alpha editing:** strength, contrast, invert and cutoff.
+- **Alpha editing:** strength, contrast and invert for one, several or all channels, and a cutoff.
 - **Alpha modes:** say whether a texture's alpha is transparency, other data that must stay unchanged (`--alpha-data`), or should be ignored.
 - **Redo**, and undo now covers every kind of edit.
 - **Save project** is separate from Export, and the app asks before unsaved changes are lost.
