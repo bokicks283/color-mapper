@@ -491,7 +491,7 @@ class StatusBar(QFrame):
         self.message.show()
 
     def show_pills(self, infos: list[tuple[str, str]]) -> None:
-        """``infos``: the text and the tooltip of each pill."""
+        """``infos``: the text and the tooltip ("" = none) of each pill."""
         while len(self.pills) < len(infos):
             pill_label = label()
             pill_label.setProperty("pill", "info")

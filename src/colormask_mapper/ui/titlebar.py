@@ -30,7 +30,7 @@ from ctypes import wintypes
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPaintEvent, QPen
-from PySide6.QtWidgets import QAbstractButton, QFrame, QHBoxLayout, QSpacerItem, QWidget
+from PySide6.QtWidgets import QAbstractButton, QFrame, QHBoxLayout, QWidget
 
 from . import widgets as W
 from .theme import Metrics, Palette
@@ -113,21 +113,16 @@ class WindowButton(QAbstractButton):
 
 
 class TitleBar(QFrame):
-    """The strip along the top: menus and ``tools`` (round buttons) on the
-    left, window buttons on the right. The free space between them drags the
-    window."""
+    """The strip along the top: menus on the left, window buttons on the
+    right. The free space between them drags the window."""
 
-    def __init__(self, window: QWidget, menus: list[QWidget], tools: list[QWidget]):
+    def __init__(self, window: QWidget, menus: list[QWidget]):
         super().__init__(window)
         self._window = window
         self.setProperty("bar", "title")
         self.row = QHBoxLayout(self)
         for w in menus:
             self.row.addWidget(w)
-        self._tools = [(QSpacerItem(0, 1), t) for t in tools]      # each with a gap before it
-        for gap, t in self._tools:
-            self.row.addItem(gap)
-            self.row.addWidget(t)
         self.row.addStretch(1)
         self.min_button = WindowButton("min", "Minimize")
         self.max_button = WindowButton("max", "Maximize")
@@ -143,10 +138,6 @@ class TitleBar(QFrame):
         self.setFixedHeight(m.title_h)
         self.row.setContentsMargins(m.px(14), 0, m.px(16), 0)
         self.row.setSpacing(m.px(2))
-        for i, (gap, t) in enumerate(self._tools):
-            gap.changeSize(m.px({0: 12, 2: 10}.get(i, 1)), 1)      # menus | files | undo, redo
-            t.setFixedSize(t.sizeHint())
-        self.row.invalidate()
         for b in self.buttons:
             b.set_look(m, pal)
         W.add_shadow(self, m, pal.shadow, dx=0)

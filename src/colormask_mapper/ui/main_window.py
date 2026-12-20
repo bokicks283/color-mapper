@@ -2,10 +2,10 @@
 
 Layout, top to bottom (following the Figma design)::
 
-    File  Edit  Help  Update  (import, export, undo, redo)          (-) (o) (x)
-    +- sidebar ---------------+  toolbar: select | channels | alpha | color
-    | channel cards (scroll)  |      [Original][Color Map][Reconstruction][Alpha]
-    |                         |<>+-------------------------------------------+
+    File  Edit  Help  Update                                        (-) (o) (x)
+    +- sidebar ---------------+  toolbar  [Original][Color Map][Reconstruction][Alpha]
+    | channel cards (scroll)  |<>+-------------------------------------------+
+    |                         |  | (a view's own tools)                      |
     |                         |  |                 image(s)                  |
     +-------------------------+  +-------------------------------------------+
     status bar
@@ -61,7 +61,7 @@ from .render import render_input, render_overlays, render_views
 from .selection import Selection
 from .theme import build_stylesheet
 from .titlebar import TitleBar, native_frame_for
-from .toolbar import PICK, SIMILAR, HeadRow, TabBar, ToolBar, ToolButton
+from .toolbar import PICK, SIMILAR, HeadRow, TabBar, ToolBar, ViewTools
 from .update_dialog import UpdateDialog
 from .viewport import ViewportArea
 from .workers import JobRunner
@@ -198,6 +198,8 @@ class MainWindow(QMainWindow):
         self.act_redo = self._action(edit_menu, "Redo", self.redo, "Ctrl+Y")
         edit_menu.addSeparator()
         self.act_auto = self._action(edit_menu, "Auto Assign", lambda: self.auto_assign())
+        self.act_shift = self._action(edit_menu, "Color Shift...", self.show_color_shift)
+        self.act_alpha = self._action(edit_menu, "Alpha edits...", self.show_alpha_panel)
         edit_menu.addSeparator()
         self._action(edit_menu, "Deselect", self._on_escape, "Esc")
         self.act_fit = self._action(edit_menu, "Fit image to view", self.fit_views, "F")
@@ -211,35 +213,32 @@ class MainWindow(QMainWindow):
         self.help_pill = self._menu_pill("Help", help_menu, "How to use the app, updates")
         self.update_pill = W.pill("Update", tooltip="Check for a newer version", kind="flat")
         self.update_pill.clicked.connect(self.on_update_clicked)
-        self.import_button = ToolButton("import", "Import an image (Ctrl+O)")
-        self.export_button = ToolButton("export", "Export (Ctrl+E)")
-        self.undo_button = ToolButton("undo", "Undo (Ctrl+Z)")
-        self.redo_button = ToolButton("redo", "Redo (Ctrl+Y)")
-        self.import_button.clicked.connect(self.open_image_dialog)
-        self.export_button.clicked.connect(self.export_dialog)
-        self.undo_button.clicked.connect(self.undo)
-        self.redo_button.clicked.connect(self.redo)
-        self.title_bar = TitleBar(
-            self, [self.file_pill, self.edit_pill, self.help_pill, self.update_pill],
-            [self.import_button, self.export_button, self.undo_button, self.redo_button])
+        self.title_bar = TitleBar(self, [self.file_pill, self.edit_pill, self.help_pill,
+                                         self.update_pill])
         self.root.addWidget(self.title_bar)
 
     def _build_toolbar(self) -> None:
         t = self.toolbar = ToolBar()
+        t.import_button.clicked.connect(self.open_image_dialog)
+        t.export_button.clicked.connect(self.export_dialog)
+        t.undo_button.clicked.connect(self.undo)
+        t.redo_button.clicked.connect(self.redo)
         t.toolChanged.connect(self._on_tool)
         t.toleranceChanged.connect(self._on_tolerance)
         t.colors_button.clicked.connect(lambda: self.show_color_list(ALL))
         t.fit_button.clicked.connect(self.fit_views)
         t.split_button.clicked.connect(self._toggle_split)
-        t.k_stepper.valueChanged.connect(lambda k: self.auto_assign(k=k))
-        t.detail.committed.connect(lambda v: self.auto_assign(detail=v))
-        t.auto_button.clicked.connect(lambda: self.auto_assign())
         t.alpha_mode.currentTextChanged.connect(
             lambda text: self._change_alpha(mode=text.lower()))
-        t.cutoff.committed.connect(lambda v: self._change_alpha(alpha_threshold=round(v)))
-        t.alpha_button.clicked.connect(self.show_alpha_panel)
-        t.shift_button.clicked.connect(self.show_color_shift)
-        t.reset_button.clicked.connect(
+
+        v = self.view_tools = ViewTools()
+        v.k_stepper.valueChanged.connect(lambda k: self.auto_assign(k=k))
+        v.detail.committed.connect(lambda value: self.auto_assign(detail=value))
+        v.auto_button.clicked.connect(lambda: self.auto_assign())
+        v.cutoff.committed.connect(lambda value: self._change_alpha(alpha_threshold=round(value)))
+        v.alpha_button.clicked.connect(self.show_alpha_panel)
+        v.shift_button.clicked.connect(self.show_color_shift)
+        v.reset_button.clicked.connect(
             lambda: self.project and self.reset_colors(self._shift_targets()))
 
     def _build_body(self) -> None:
@@ -261,6 +260,8 @@ class MainWindow(QMainWindow):
         self.head = HeadRow(self.toolbar, self.tabs)
         self.view_col.addWidget(self.head)
         self.viewport = ViewportArea(list(TABS))
+        for name, tools in self.view_tools.by_view.items():
+            self.viewport.panes[name].add_tools(tools)
         self.view_col.addWidget(self.viewport, 1)
 
         self.splitter = W.GripSplitter()
@@ -437,10 +438,6 @@ class MainWindow(QMainWindow):
             return pills + [(f"{slot} channel", "The channel this color belongs to.")]
 
         total = p.width * p.height
-        size_tip = "Width \u00d7 height, and all pixels of the image, including transparent ones."
-        if p.total_counted < total:
-            size_tip += (f"\n{p.total_counted:,} of them count. The others have less alpha "
-                         "than the cutoff.")
         compared = ("\nCompares your texture with the Reconstruction in the channels' original "
                     "colors.\nPicked colors and Color Shift don't change it.")
         f = self.fidelity
@@ -451,10 +448,8 @@ class MainWindow(QMainWindow):
             (p.source_path.name if p.source_path else "image",
              f"The image you imported:\n{p.source_path}" if p.source_path else
              "The image you imported."),
-            (f"{p.width}\u00d7{p.height} ({total:,} pixel{'s' * (total != 1)})", size_tip),
-            (f"{len(p.colors):,} color{'s' * (len(p.colors) != 1)}",
-             "How many different colors the image has,\n"
-             "including those only in transparent pixels."),
+            (f"{p.width}\u00d7{p.height}, {total:,} pixel{'s' * (total != 1)}, "
+             f"{len(p.colors):,} color{'s' * (len(p.colors) != 1)}", ""),      # (says it all)
             (f"{p.num_groups} channel{'s' * (p.num_groups != 1)}",
              f"How many channels the mask uses now ({MAX_GROUPS} at most)."),
             (result("Detail kept", "edges_kept", ".1%"),
@@ -522,12 +517,14 @@ class MainWindow(QMainWindow):
     def _sync_actions(self) -> None:
         """Enable exactly what makes sense right now."""
         idle, has = not self.jobs.busy, self.project is not None
-        p, t = self.project, self.toolbar
+        p, t, v = self.project, self.toolbar, self.view_tools
         for w in (self.channels, self.viewport.selection_bar, self.alpha_panel):
             w.setEnabled(idle)
+        see_through = p is not None and p.settings.alpha_mode == "transparency"
         for on, *actions in ((idle, self.act_open),
                              (idle and has, self.act_load, self.act_export, self.act_auto,
-                              self.act_save, self.act_save_as),
+                              self.act_save, self.act_save_as, self.act_shift),
+                             (idle and see_through, self.act_alpha),
                              (idle and bool(self.undo_stack), self.act_undo),
                              (idle and bool(self.redo_stack), self.act_redo),
                              (has, self.act_fit)):
@@ -536,17 +533,16 @@ class MainWindow(QMainWindow):
         # Buttons also say why they're off.
         wait = "" if idle else "Busy, one moment"
         need = wait if has else "Import an image first"
-        see_through = p is not None and p.settings.alpha_mode == "transparency"
         edited = p is not None and any(p.is_output_edited(g) for g in range(p.num_groups))
         for on, why, *widgets in (
-                (idle, wait, self.import_button),
-                (idle and has, need, self.export_button, t.k_stepper, t.detail, t.auto_button,
-                 t.alpha_mode, t.shift_button),
+                (idle, wait, t.import_button),
+                (idle and has, need, t.export_button, t.alpha_mode, v.k_stepper, v.detail,
+                 v.auto_button, v.shift_button),
                 (has, need, t.similar_button, t.box_button, t.fit_button, t.colors_button, t.tolerance),
-                (idle and bool(self.undo_stack), wait or "Nothing to undo", self.undo_button),
-                (idle and bool(self.redo_stack), wait or "Nothing to redo", self.redo_button),
-                (idle and see_through, need or "Only in Transparency mode", t.cutoff, t.alpha_button),
-                (idle and edited, need or "Every channel has its original color", t.reset_button)):
+                (idle and bool(self.undo_stack), wait or "Nothing to undo", t.undo_button),
+                (idle and bool(self.redo_stack), wait or "Nothing to redo", t.redo_button),
+                (idle and see_through, need or "Only in Transparency mode", v.cutoff, v.alpha_button),
+                (idle and edited, need or "Every channel has its original color", v.reset_button)):
             for w in widgets:
                 W.set_available(w, on, why)
 
@@ -564,13 +560,13 @@ class MainWindow(QMainWindow):
         self.channels.show_project(p, self.selection)
         has = p is not None
         if p is not None:
-            s, t = p.settings, self.toolbar
+            s, v = p.settings, self.view_tools
             self.alpha_panel.show_settings(s)
-            t.alpha_mode.show_text(s.alpha_mode.capitalize())
-            t.cutoff.setValue(s.alpha_threshold)
-            t.alpha_button.setText("Alpha edits*" if s.alpha_edited else "Alpha edits")
-            t.k_stepper.setValue(s.k)
-            t.detail.setValue(s.detail_balance)
+            self.toolbar.alpha_mode.show_text(s.alpha_mode.capitalize())
+            v.cutoff.setValue(s.alpha_threshold)
+            v.alpha_button.setText("Alpha edits*" if s.alpha_edited else "Alpha edits")
+            v.k_stepper.setValue(s.k)
+            v.detail.setValue(s.detail_balance)
         for pane in self.viewport.panes.values():
             pane.set_hint("" if has else "Import an image to start.")
         self._sync_actions()
@@ -1215,7 +1211,10 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------- alpha --
 
     def show_alpha_panel(self) -> None:
-        pill = self.toolbar.alpha_button
+        """Open the panel under its button (the Alpha view may be off)."""
+        self.tab_buttons["Alpha"].setChecked(True)
+        self.viewport.panes["Alpha"].place_tools()
+        pill = self.view_tools.alpha_button
         self.alpha_panel.adjustSize()
         self.alpha_panel.move(pill.mapToGlobal(QPoint(0, pill.height() + 6)))
         self.alpha_panel.show()
@@ -1324,13 +1323,15 @@ HELP_TEXT = """\
 
 3. The tabs at the top right show the Original, the Color Map (the mask), the
    Reconstruction (the final look) and the Alpha. Turn on several to compare
-   them side by side. Click a pixel in the Original to highlight its color, or in the
+   them, and drag a tab to change the order. Click a pixel in the Original to highlight its color, or in the
    other views to select its channel. Shift+click selects several. Click it
    again, beside the image, or press Esc to deselect.
 
-4. The toolbar above the views works on the whole image: select similar colors
-   or a box, list all colors, change the number of channels and the detail,
-   say what the alpha means, shift colors. Hover a tool to see what it does.
+4. The toolbar beside the tabs works on the whole image: import, export, undo,
+   select similar colors or a box, list all colors, say what the alpha means.
+   Other tools are on the view they change: the number of channels and the
+   detail on the Color Map, Color Shift on the Reconstruction, the cutoff on
+   the Alpha view. Hover a tool to see what it does.
 
 5. File > Export (Ctrl+E). Import the _mask image into Unreal and paste each
    channel's color code into its material parameter.

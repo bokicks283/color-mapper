@@ -36,17 +36,11 @@ def half_clear(value=102) -> Image.Image:
 
 def test_title_bar_buttons_and_drag_area(win):
     bar = win.title_bar
-    for b in (win.import_button, win.export_button, win.undo_button, win.redo_button):
-        assert b.parent() is bar
+    for b in (win.file_pill, win.update_pill):
         assert bar.zone_at(b.mapTo(win, b.rect().center())) == HTCLIENT      # clickable
-    right = win.redo_button.mapTo(win, QPoint(win.redo_button.width() + 60, 10))
-    assert bar.zone_at(right) == HTCAPTION                                   # drags the window
-
-
-def test_nothing_floats_over_the_images(win):
-    for pane in win.viewport.panes.values():
-        visible = [w for w in pane.children() if isinstance(w, QWidget) and w.isVisibleTo(pane)]
-        assert visible == [pane.view]
+    end = win.update_pill.mapTo(win, QPoint(win.update_pill.width(), 10))
+    for x in range(end.x() + 4, bar.min_button.x() - 4, 20):
+        assert bar.zone_at(QPoint(x, end.y())) == HTCAPTION                  # drags the window
 
 
 @pytest.mark.parametrize("ui", [100, 120])
@@ -68,7 +62,7 @@ def test_toolbar_wraps_by_group(win, qtbot, ui):
 
 
 def test_tools_do_their_edit(win, qtbot):
-    p, t = win.project, win.toolbar
+    p, t = win.project, win.view_tools
     t.k_stepper.minus.click()
     wait_idle(qtbot, win)
     assert p.num_groups == 7
@@ -86,9 +80,9 @@ def test_tools_do_their_edit(win, qtbot):
     assert win.color_shift.isVisible() and win.tab_buttons["Reconstruction"].isChecked()
 
 
-def test_cutoff_in_the_toolbar(open_image, qtbot):
+def test_cutoff_on_the_alpha_view(open_image, qtbot):
     win = open_image(half_clear(50))
-    p, cutoff = win.project, win.toolbar.cutoff
+    p, cutoff = win.project, win.view_tools.cutoff
     assert cutoff.isEnabled() and p.total_counted == 720
     cutoff.slider.setValue(60)
     assert p.settings.alpha_threshold == 60 and p.total_counted == 660
@@ -98,7 +92,7 @@ def test_cutoff_in_the_toolbar(open_image, qtbot):
     for mode in ("Data", "Ignore"):
         win.toolbar.alpha_mode.setCurrentText(mode)
         assert not cutoff.isEnabled() and "Transparency" in cutoff.toolTip()
-        assert not win.toolbar.alpha_button.isEnabled() and p.total_counted == 720
+        assert not win.view_tools.alpha_button.isEnabled() and p.total_counted == 720
     win.toolbar.alpha_mode.setCurrentText("Transparency")
     assert cutoff.isEnabled() and "Only in" not in cutoff.toolTip()
 
@@ -132,9 +126,9 @@ def test_everything_has_a_tooltip(win, qtbot):
 
 
 def test_disabled_tools_say_why(win):
-    assert "Nothing to undo" in win.undo_button.toolTip()
+    assert "Nothing to undo" in win.toolbar.undo_button.toolTip()
     win._merge([0, 1])
-    assert win.undo_button.isEnabled() and win.undo_button.toolTip() == "Undo (Ctrl+Z)"
+    assert win.toolbar.undo_button.isEnabled() and win.toolbar.undo_button.toolTip() == "Undo (Ctrl+Z)"
 
 
 # -------------------------------------------------------------- all colors ------
@@ -317,7 +311,7 @@ def test_opacity_in_the_picker(win, qtbot, monkeypatch):
     win.undo()
     assert p.output_alpha[1] == 255 and not win.is_unsaved()
     win.redo()
-    win.toolbar.reset_button.click()
+    win.view_tools.reset_button.click()
     assert p.output_alpha[1] == 255
 
 

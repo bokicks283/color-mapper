@@ -48,10 +48,10 @@ def test_status_pills(win):
     bar, p = win.status, win.project
     f = p.fidelity_report()
     texts = [pill.text() for pill in bar.pills if not pill.isHidden()]
-    assert texts[1:] == ["72\u00d710 (720 pixels)", "12 colors", "8 channels",
+    assert texts[1:] == ["72\u00d710, 720 pixels, 12 colors", "8 channels",
                          f"Detail kept {f['edges_kept']:.1%}", f"Contrast {f['contrast_kept']:.1%}",
                          f"Color error {f['mean_delta_e']:.2f}", f"95% under {f['p95_delta_e']:.2f}"]
-    assert all(len(pill.toolTip()) > 15 for pill in bar.pills)
+    assert [bool(pill.toolTip()) for pill in bar.pills] == [True, False] + [True] * 5
     win.set_status("Saved")
     assert bar.text() == "Saved" and not bar.has_pills()
     win._on_colors_clicked(np.array([0]), NONE)           # one color: about that color
@@ -59,14 +59,10 @@ def test_status_pills(win):
     assert len(shown) == 3 and "60 pixels (8.33%)" in bar.text() and "channel" in bar.text()
     assert all(pill.toolTip() for pill in shown)
     win.clear_selection()
-    assert "(720 pixels)" in bar.text() and "Detail kept" in bar.text()
+    assert "720 pixels," in bar.text() and "Detail kept" in bar.text()
 
 
-def test_status_pills_while_measuring_and_with_a_cutoff(open_image):
-    win = open_image(half_clear(50))
-    assert "count" not in win.status.pills[1].toolTip()
-    win._change_alpha(alpha_threshold=60)
-    assert "660 of them count" in win.status.pills[1].toolTip()
+def test_status_pills_while_measuring(win):
     win.fidelity = {}
     win.show_status()
     assert len(re.findall(r"\.\.\.", win.status.text())) == 4
@@ -224,3 +220,66 @@ def test_broken_tab_order_is_repaired(qtbot):
     bar = TabBar({"A": "a", "B": "b", "C": "c"}, ["C", "nonsense", "C", ""])
     qtbot.addWidget(bar)
     assert bar.order == ["C", "A", "B"]
+
+
+# ---------------------------------------------------- tools on the views ------
+
+def test_each_tool_is_in_its_place(win, qtbot):
+    t, v = win.toolbar, win.view_tools
+    for b in (t.import_button, t.export_button, t.undo_button, t.redo_button, t.similar_button,
+              t.box_button, t.colors_button, t.fit_button, t.split_button, t.alpha_mode):
+        assert t.isAncestorOf(b) and b.isVisible()
+    places = {"Original": (), "Color Map": (v.k_stepper, v.detail, v.auto_button),
+              "Reconstruction": (v.shift_button, v.reset_button),
+              "Alpha": (v.cutoff, v.alpha_button)}
+    for name in ("Color Map", "Reconstruction", "Alpha", "Original"):
+        turn_on(win, qtbot, name)
+        for view, tools in places.items():
+            for tool in tools:
+                assert win.viewport.panes[view].isAncestorOf(tool)
+                assert tool.isVisible() == (view == name)
+
+
+@pytest.mark.parametrize("ui", [100, 120])
+@pytest.mark.parametrize("width", [0, 1920])              # 0 = as narrow as possible
+def test_tools_stay_inside_their_view(win, qtbot, ui, width):
+    win.prefs.ui_percent = ui
+    win.apply_preferences()
+    win.resize(width or win.minimumWidth(), 900)
+    tabs = list(win.tab_buttons)
+    for names in (tabs[1:2], tabs[1:3], tabs[1:], tabs):
+        turn_on(win, qtbot, *names)
+        for name in names:
+            pane = win.viewport.panes[name]
+            boxes = [w.rect().translated(w.mapTo(pane, QPoint(0, 0))) for w in pane._tools]
+            for i, box in enumerate(boxes):
+                assert pane.rect().contains(box)
+                assert not any(box.intersects(other) for other in boxes[:i])
+            for w in pane._tools:
+                assert w.height() >= w.minimumSizeHint().height()
+
+
+def test_gaps_between_the_tools_reach_the_image(win, qtbot):
+    turn_on(win, qtbot, "Reconstruction")
+    pane, v = win.viewport.panes["Reconstruction"], win.view_tools
+    left, right = (b.mapTo(pane, QPoint(0, 0)) for b in (v.shift_button, v.reset_button))
+    gap = QPoint((left.x() + v.shift_button.width() + right.x()) // 2, left.y() + 8)
+    assert pane.childAt(gap) is pane.view.viewport()
+    assert pane.childAt(left + QPoint(20, 8)) is v.shift_button
+    below = QPoint(left.x() + 20, left.y() + v.shift_button.height() + 4)
+    assert pane.childAt(below) is pane.view.viewport()
+
+
+def test_edit_menu_turns_on_the_view(win, qtbot):
+    assert win.tabs.on() == ["Original"]
+    win.act_shift.trigger()
+    assert win.tabs.on() == ["Original", "Reconstruction"] and win.color_shift.isVisible()
+    win.color_shift.reject()
+    win.act_alpha.trigger()
+    assert win.tabs.on() == ["Original", "Reconstruction", "Alpha"]
+    button, panel = win.view_tools.alpha_button, win.alpha_panel
+    assert panel.isVisible()
+    assert panel.pos() == button.mapToGlobal(QPoint(0, button.height() + 6))
+    panel.hide()
+    win.toolbar.alpha_mode.setCurrentText("Data")
+    assert not win.act_alpha.isEnabled() and win.act_shift.isEnabled()

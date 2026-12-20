@@ -1,7 +1,9 @@
-"""toolbar.py - the tools above the views, and the round icon buttons.
+"""toolbar.py - the tools, the tabs, and the round icon buttons.
 
-The tools that work on the whole app (import, export, undo, redo) are in the
-title bar; :class:`ToolBar` holds the ones that work on the image.
+- :class:`ToolBar`: the tools that matter for all views. It shares the row
+  above the views (:class:`HeadRow`) with the tabs (:class:`TabBar`).
+- :class:`ViewTools`: the tools that belong to one view. They float over it
+  (viewport.Pane places them).
 
 Icons are drawn with a few lines in code instead of image files, so they're
 sharp at every size and always in the theme's colors. Each icon is described
@@ -9,6 +11,8 @@ in a 0..1 square (see ``_draw``), which the button scales to its size.
 """
 
 from __future__ import annotations
+
+from collections.abc import Iterable
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (QColor, QKeyEvent, QMouseEvent, QPainter, QPainterPath, QPaintEvent,
@@ -129,8 +133,14 @@ class ToolButton(QAbstractButton):
                 line((x, y - r), (x, y + r))
 
 
+def set_slider_size(sliders: Iterable[W.LabeledSlider], small: bool) -> None:
+    """Normal sliders, or short ones for where there's little room."""
+    for s in sliders:
+        s.slider.setMinimumWidth(55 if small else 110)
+
+
 class ToolBar(QWidget):
-    """The image tools, in groups: Select | Channels | Alpha | Color.
+    """The tools for all views, in groups: App | Select | Alpha.
 
     When they don't fit on one line, whole groups move to the next line. A
     group only breaks up if it's wider than the toolbar itself.
@@ -141,6 +151,11 @@ class ToolBar(QWidget):
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
+        # -- app
+        self.import_button = ToolButton("import", "Import an image (Ctrl+O)")
+        self.export_button = ToolButton("export", "Export (Ctrl+E)")
+        self.undo_button = ToolButton("undo", "Undo (Ctrl+Z)")
+        self.redo_button = ToolButton("redo", "Redo (Ctrl+Y)")
         # -- select
         self.similar_button = ToolButton(
             "similar", "Select similar: click a pixel to select every color close to it.\n"
@@ -155,42 +170,20 @@ class ToolBar(QWidget):
         self.fit_button = ToolButton("fit", "Fit the image to the view (F)")
         self.split_button = ToolButton("columns", "Split: show two views side by side, or one "
                                                   "above the other")
-        # -- channels
-        self.k_stepper = W.Stepper("Channels:", 1, MAX_GROUPS, 8,
-                                   tooltip="How many channels Auto Assign creates")
-        self.detail = W.LabeledSlider(
-            "Detail:", 2.0, 0.1, 1.0,
-            tooltip="Lower keeps more detail (grain, borders).\nHigher keeps channel colors "
-                    "closer to the originals.\n1.0 balances both.")
-        self.auto_button = W.pill("Auto Assign", tooltip="Sort all colors into channels again. "
-                                                         "Replaces your edits (Ctrl+Z brings them back)")
         # -- alpha
         self.alpha_mode = W.PillSelect(list(ALPHA_TIPS), prefix="Alpha: ", tips=ALPHA_TIPS,
                                        tooltip="What the image's alpha channel means")
-        self.cutoff = W.LabeledSlider(
-            "Cutoff:", 255, 1, 8, decimals=0,
-            tooltip="Pixels with less alpha than this are treated as empty: they don't count when\n"
-                    "colors are sorted into channels or coverage is measured. They keep their\n"
-                    "alpha in the exported mask. 0 counts every pixel.")
-        self.alpha_button = W.pill("Alpha edits", tooltip="Strength, contrast and invert for the "
-                                                          "image's transparency")
-        # -- color
-        self.shift_button = W.pill("Color Shift", tooltip="Tint, hue, saturation and brightness for "
-                                                          "one, several or all channels")
-        self.reset_button = W.pill("Reset colors", tooltip="Back to the original colors, for the "
-                                                           "selected channels or for all")
 
-        self.icons = (self.similar_button, self.box_button, self.colors_button, self.fit_button,
-                      self.split_button)
-        self.pill_groups = (self.tolerance, self.k_stepper, self.detail, self.cutoff)
+        app = (self.import_button, self.export_button, self.undo_button, self.redo_button)
+        self.icons = (*app, self.similar_button, self.box_button, self.colors_button,
+                      self.fit_button, self.split_button)
         self.flow = W.FlowLayout(self)
         self.groups: list[W.FlowLayout] = []
         contents: tuple[tuple[QWidget, ...], ...] = (
+            app,
             (self.similar_button, self.tolerance, self.box_button, self.colors_button, self.fit_button,
              self.split_button),
-            (self.k_stepper, self.detail, self.auto_button),
-            (self.alpha_mode, self.cutoff, self.alpha_button),
-            (self.shift_button, self.reset_button))
+            (self.alpha_mode,))
         for widgets in contents:
             host = QWidget()
             group = W.FlowLayout(host)
@@ -228,8 +221,7 @@ class ToolBar(QWidget):
             self._size_sliders()
 
     def _size_sliders(self) -> None:
-        for s in (self.tolerance, self.detail, self.cutoff):
-            s.slider.setMinimumWidth(55 if self._small else 110)
+        set_slider_size([self.tolerance], self._small)
         for group in self.groups:                # (Qt would notice the new sizes only later)
             group.invalidate()
             host = group.parentWidget()
@@ -244,14 +236,42 @@ class ToolBar(QWidget):
         for group in self.groups:
             group.setSpacing(m.px(6))
             group.invalidate()
-        for pill in self.pill_groups:
-            pill.set_margins(m)
+        self.tolerance.set_margins(m)
         self.alpha_mode.refresh()
         for b in self.icons:
             b.setFixedSize(m.pill_h, m.pill_h)   # as high as the pills beside them
         self._small = False
         self._size_sliders()
         self._widest = max(group.sizeHint().width() for group in self.groups)
+
+
+class ViewTools:
+    """Creates the tools that belong to one view. ``by_view`` says which is where."""
+
+    def __init__(self):
+        self.k_stepper = W.Stepper("Channels:", 1, MAX_GROUPS, 8,
+                                   tooltip="How many channels Auto Assign creates")
+        self.detail = W.LabeledSlider(
+            "Detail:", 2.0, 0.1, 1.0,
+            tooltip="Lower keeps more detail (grain, borders).\nHigher keeps channel colors "
+                    "closer to the originals.\n1.0 balances both.")
+        self.auto_button = W.pill("Auto Assign", tooltip="Sort all colors into channels again. "
+                                                         "Replaces your edits (Ctrl+Z brings them back)")
+        self.shift_button = W.pill("Color Shift", tooltip="Tint, hue, saturation and brightness for "
+                                                          "one, several or all channels")
+        self.reset_button = W.pill("Reset colors", tooltip="Back to the original colors, for the "
+                                                           "selected channels or for all")
+        self.cutoff = W.LabeledSlider(
+            "Cutoff:", 255, 1, 8, decimals=0,
+            tooltip="Pixels with less alpha than this are treated as empty: they don't count when\n"
+                    "colors are sorted into channels or coverage is measured. They keep their\n"
+                    "alpha in the exported mask. 0 counts every pixel.")
+        self.alpha_button = W.pill("Alpha edits", tooltip="Strength, contrast and invert for the "
+                                                          "image's transparency")
+        self.by_view: dict[str, tuple[QWidget, ...]] = {
+            "Color Map": (self.k_stepper, self.detail, self.auto_button),
+            "Reconstruction": (self.shift_button, self.reset_button),
+            "Alpha": (self.cutoff, self.alpha_button)}
 
 
 class TabBar(QWidget):

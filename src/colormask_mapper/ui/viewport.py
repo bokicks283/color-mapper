@@ -14,7 +14,7 @@ and the view's ``SmoothPixmapTransform`` hint is off.
 
 Split view
 ----------
-Each toggle tab that's on gets a :class:`Pane` (the view and a hint text).
+Each toggle tab that's on gets a :class:`Pane` (the view and its own tools).
 :class:`ViewportArea` lays them out: two side by side or stacked, three with
 the first one across the top, four as quadrants.
 
@@ -26,17 +26,19 @@ show the same part of the texture.
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QImage, QMouseEvent, QPainter, QPaintEvent, QPen,
-                           QPixmap, QTransform, QWheelEvent)
+                           QPixmap, QRegion, QTransform, QWheelEvent)
 from PySide6.QtWidgets import (QFrame, QGraphicsPixmapItem, QGraphicsScene, QGraphicsView,
                                QGridLayout, QHBoxLayout, QWidget)
 
 from . import widgets as W
 from .selection import SelectionBar
 from .theme import Metrics, Palette
+from .toolbar import set_slider_size
 
 MIN_ZOOM, MAX_ZOOM = 0.02, 64.0
 
@@ -357,7 +359,8 @@ class ViewSync:
 
 
 class Pane(QFrame):
-    """One view in the viewport: the image, or a hint while there is none."""
+    """One view in the viewport: the image, or a hint while there is none.
+    The view's own tools float over it, at the top left."""
 
     def __init__(self, name: str, parent: QWidget | None = None):
         super().__init__(parent)
@@ -366,9 +369,70 @@ class Pane(QFrame):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.view)
+        # A child placed by hand, not in the layout. The tools wrap when the
+        # pane is narrow.
+        self.tools = QWidget(self)
+        self.tools_flow = W.FlowLayout(self.tools)
+        self._tools: list[QWidget] = []
+        self._small, self._widest = False, 0     # short sliders?; the widest tool
+        self._margin, self._place_pending = 14, False
+        # Qt lays the tools out on its own when one changes size. Place them
+        # again after it does.
+        self.tools.installEventFilter(self)
         self.hint = W.label("", "hint")
         self.hint.setParent(self)
         self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    def add_tools(self, widgets: Iterable[QWidget]) -> None:
+        for w in widgets:
+            self._tools.append(w)
+            self.tools_flow.addWidget(w)
+
+    def _sliders(self) -> list[W.LabeledSlider]:
+        return [w for w in self._tools if isinstance(w, W.LabeledSlider)]
+
+    def apply_metrics(self, m: Metrics, palette: Palette) -> None:
+        self.view.set_colors(palette)
+        self._margin = m.px(14)
+        self.tools_flow.setSpacing(m.px(8))
+        self._small = False
+        set_slider_size(self._sliders(), False)
+        for w in self._tools:
+            if isinstance(w, W.PillGroup):
+                w.set_margins(m)
+            w.ensurePolished()                   # (the size depends on the stylesheet)
+        self._widest = max((w.sizeHint().width() for w in self._tools), default=0)
+        self.place_tools()
+
+    def place_tools(self) -> None:
+        width = max(50, self.width() - 2 * self._margin)
+        small = width < self._widest
+        if small != self._small:
+            self._small = small
+            set_slider_size(self._sliders(), small)
+        self.tools_flow.invalidate()
+        self.tools.setGeometry(self._margin, self._margin, width,
+                               self.tools_flow.heightForWidth(width))
+        self.tools_flow.activate()
+        # Cut the widget down to the tools, so that the gaps between them let
+        # the mouse through to the image.
+        shape = QRegion()
+        for w in self._tools:
+            shape = shape.united(QRegion(w.geometry()))
+        if self._tools:
+            self.tools.setMask(shape)
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if obj is self.tools and event.type() == QEvent.Type.LayoutRequest and \
+                not self._place_pending:
+            self._place_pending = True
+            QTimer.singleShot(0, self, self._place_later)
+        return super().eventFilter(obj, event)
+
+    def _place_later(self) -> None:
+        self._place_pending = False
+        self.place_tools()
 
     def set_hint(self, text: str) -> None:
         self.hint.setText(text)
@@ -378,6 +442,7 @@ class Pane(QFrame):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self.hint.setGeometry(self.rect())       # over the view, not in the layout
+        self.place_tools()
 
 
 def places(count: int, stacked: bool) -> list[tuple[int, int, int, int]]:
@@ -421,7 +486,7 @@ class ViewportArea(QFrame):
         self.selection_bar.apply_metrics(m)
         self._margin = m.px(14)
         for pane in self.panes.values():
-            pane.view.set_colors(palette)
+            pane.apply_metrics(m, palette)
 
     def set_layout(self, names: list[str], stacked: bool) -> None:
         """Show these views, in this order. ``stacked``: two of them go on

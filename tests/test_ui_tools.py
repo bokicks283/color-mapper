@@ -83,7 +83,7 @@ def test_editing_a_channel_color(win, qtbot, monkeypatch, ok):
     assert p.output_rgb(2) == original
     win.redo()
     win.channels.resetColorRequested.emit(2)
-    assert p.output_rgb(2) == original and not win.toolbar.reset_button.isEnabled()
+    assert p.output_rgb(2) == original and not win.view_tools.reset_button.isEnabled()
 
 
 # ------------------------------------------------------- Color Shift ------
@@ -152,12 +152,12 @@ def test_alpha_panel(win, qtbot):
     assert shown(win, 3, "Original").alpha() == 50 and p.settings.alpha_strength == 100
     panel.strength.slider.setSliderDown(False)
     assert p.settings.alpha_strength == 50 and len(win.undo_stack) == 1
-    assert win.toolbar.alpha_button.text() == "Alpha edits*"
+    assert win.view_tools.alpha_button.text() == "Alpha edits*"
     panel.invert.click()
     wait_idle(qtbot, win)
     assert shown(win, 3).alpha() == round(155 * 0.5)      # in the other views as well
     coverage = p.total_counted
-    win.toolbar.cutoff.slider.setValue(90)                    # the cutoff uses the edited alpha
+    win.view_tools.cutoff.slider.setValue(90)                    # the cutoff uses the edited alpha
     assert p.total_counted != coverage
     panel.reset_button.click()
     assert not p.settings.alpha_edited and p.settings.alpha_threshold == 90

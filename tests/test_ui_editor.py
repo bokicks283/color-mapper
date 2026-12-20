@@ -197,8 +197,8 @@ def test_slot_change_swaps(opened):
 
 
 def test_channels_stepper_reassigns(opened, qtbot):
-    opened.toolbar.k_stepper.setValue(3)
-    opened.toolbar.k_stepper.valueChanged.emit(3)
+    opened.view_tools.k_stepper.setValue(3)
+    opened.view_tools.k_stepper.valueChanged.emit(3)
     wait_idle(qtbot, opened)
     assert opened.project.num_groups == 3
     opened.undo()
