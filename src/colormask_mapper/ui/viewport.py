@@ -151,6 +151,11 @@ class ImageView(QGraphicsView):
         """Lay ``pixmap`` over the image (None removes it). The views share
         one pixmap: Qt copies its pixels only if someone changes it."""
         self.overlay.setPixmap(pixmap if pixmap is not None else QPixmap())
+        # Redraw the whole view ourselves. Qt would do it too, but a moment
+        # later, and it forgets the overlay's old area if part of the view is
+        # painted before that. Hiding the selection bar, which lies on top of
+        # a view, causes exactly that: the darkening stayed on screen.
+        self.viewport().update()
 
     def has_image(self) -> bool:
         return self._image_size != (0, 0)

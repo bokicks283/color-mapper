@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from PIL import Image
 from PySide6.QtCore import QPoint, QSettings, Qt
+from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 
 from colormask_mapper.ui.preferences import Prefs
@@ -344,3 +345,27 @@ def test_selection_bar_shows_all_its_buttons_when_narrow(win, qtbot):
     assert win.viewport.rect().contains(bar.geometry())
     for b in (bar.move_button, bar.new_button, bar.merge_button, bar.clear_button):
         assert bar.rect().contains(b.geometry())
+
+
+def _pixels(pixmap):
+    image = pixmap.toImage().convertToFormat(QImage.Format.Format_RGB32)
+    return np.frombuffer(image.constBits(), np.uint32).reshape(image.height(), image.width()).copy()
+
+
+def test_clear_button_removes_the_dimming_from_the_screen(qtbot, noisy):
+    """The Clear button hides the bar it's on, which repaints part of the view
+    below (the image has to reach under it). The rest must be redrawn too.
+    ``grab()`` always draws anew, so compare it with what's really on screen."""
+    for name, tab in noisy.tab_buttons.items():
+        tab.setChecked(name == "Color Map")
+    wait_idle(qtbot, noisy)
+    noisy._on_colors_clicked(np.array([0]), Qt.KeyboardModifier.NoModifier)
+    wait_idle(qtbot, noisy)
+    QTest.mouseClick(noisy.viewport.selection_bar.clear_button, LEFT)
+    wait_idle(qtbot, noisy)
+    qtbot.wait(100)
+    view = noisy.viewport.panes["Color Map"].view
+    corner = view.mapTo(noisy, QPoint(0, 0))
+    area = np.s_[corner.y():corner.y() + view.height(), corner.x():corner.x() + view.width()]
+    shown = _pixels(noisy.screen().grabWindow(noisy.winId()))[area]
+    assert np.array_equal(shown, _pixels(noisy.grab())[area])
