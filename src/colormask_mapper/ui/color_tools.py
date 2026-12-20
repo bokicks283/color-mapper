@@ -25,7 +25,7 @@ from ..core import ColorMaskProject, Settings
 from ..palette import ColorShift
 from . import theme
 from . import widgets as W
-from .channel_panel import BADGE, slot_title
+from .channel_panel import BADGE, letter_color, slot_title
 from .dialogs import AppDialog
 from .theme import FONT_LETTER
 
@@ -294,7 +294,7 @@ class ColorShiftDialog(AppDialog):
         for g, slot in enumerate(project.group_slot):
             lit = g in on
             dot = W.ColorDot(BADGE[slot] if lit else pal.button_hi, m.px(34), slot,
-                             "#8a8a8a" if slot == "W" and lit else "#ececec" if lit else pal.muted,
+                             letter_color(slot) if lit else pal.muted,
                              font_family=FONT_LETTER)
             dot.set_outline(pal.accent if lit else None)
             dot.setToolTip(f"{slot_title(slot)}: click to turn on or off")

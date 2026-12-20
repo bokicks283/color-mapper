@@ -3,9 +3,9 @@
 Two separate jobs:
 
 - :func:`render_views` draws the views themselves. Needed after an edit.
-- :func:`render_overlay` draws the darkening over everything that *isn't*
-  selected. It lies on top of the views, so selecting something only
-  needs this one, which keeps clicking around fast on big textures.
+- :func:`render_overlays` fades everything that *isn't* selected. The result
+  lies on top of the views, so selecting something only needs this one,
+  which keeps clicking around fast on big textures.
 
 ``QImage`` (unlike ``QPixmap``) may be created on any thread, so all the
 per-pixel work happens here, off the GUI thread.
@@ -13,6 +13,8 @@ per-pixel work happens here, off the GUI thread.
 
 from __future__ import annotations
 
+import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
@@ -22,7 +24,9 @@ from .. import palette
 from ..core import ColorMaskProject, Settings
 from .viewport import array_to_qimage
 
-DIM = 175       # how dark unselected pixels get (0-255)
+DIM = 175       # how strongly unselected pixels fade (0-255)
+GREY = 128      # what they fade to when the selection is dark (else to black)
+DARK = 70       # brightness (0-255) below which a selected color counts as dark
 
 
 @dataclass
@@ -30,6 +34,7 @@ class RenderInput:
     """Everything a render needs, copied so the project can change meanwhile."""
     rgba: np.ndarray            # the original pixels (never modified by the project)
     inverse: np.ndarray         # pixel -> color index (never modified either)
+    colors: np.ndarray          # color index -> the original color (nor this one)
     labels: np.ndarray          # color -> channel (a copy)
     mask_lut: np.ndarray        # channel -> mask corner color
     recon_lut: np.ndarray       # channel -> output color
@@ -48,7 +53,7 @@ def render_input(p: ColorMaskProject, views: tuple[str, ...],
              s.alpha_table() if s.alpha_edited else None)
     out = [(colors or {}).get(g) or p.output_rgb(g) for g in range(p.num_groups)]
     return RenderInput(
-        rgba=p.rgba, inverse=p.inverse, labels=p.labels.copy(),
+        rgba=p.rgba, inverse=p.inverse, colors=p.colors, labels=p.labels.copy(),
         mask_lut=np.array([palette.SLOT_RGB[k] for k in p.group_slot], dtype=np.uint8),
         recon_lut=np.array(out, dtype=np.uint8), alpha_table=table, views=views)
 
@@ -78,13 +83,72 @@ def render_views(r: RenderInput) -> dict[str, QImage]:
     return out
 
 
-def render_overlay(inverse: np.ndarray, lit: np.ndarray, width: int, height: int) -> QImage:
-    """See-through where the pixel's color is ``lit``, else half-dark.
+def _draw_pixels(r: RenderInput, lut: np.ndarray, lit: np.ndarray,
+                 empty: np.ndarray | None) -> QImage:
+    """An overlay image with the 32-bit value ``lut[color]`` for each pixel.
 
-    One 32-bit value per pixel (0xAARRGGBB), looked up in one step: "lit?"
-    per color -> that color's overlay value -> every pixel using it.
+    ``empty`` (256 flags, one per original alpha, or None): lit pixels with
+    such an alpha are left see-through.
+
+    numpy uses one processor core for a lookup, but lets other threads run
+    meanwhile. So the image is cut into bands of rows that several threads
+    fill at the same time, straight into the QImage's memory.
     """
-    per_color = np.where(lit, 0, DIM << 24).astype(np.uint32)
-    pixels = per_color[inverse]
-    img = QImage(pixels.data, width, height, 4 * width, QImage.Format.Format_ARGB32_Premultiplied)
-    return img.copy()                        # a copy Qt owns; `pixels` is freed on return
+    h, w = r.rgba.shape[:2]
+    img = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+    out = np.frombuffer(img.bits(), np.uint32).reshape(h, w)     # (4 bytes per pixel: no gaps)
+    inverse = r.inverse.reshape(h, w)
+
+    def fill(top: int) -> None:
+        rows = slice(top, top + step)
+        np.take(lut, inverse[rows], out=out[rows], mode="clip")  # ("clip" skips a slow check)
+        if empty is not None:
+            out[rows][empty[r.rgba[rows, :, 3]] & lit[inverse[rows]]] = 0
+
+    step = max(1, 1_000_000 // w)
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as threads:
+        list(threads.map(fill, range(0, h, step)))
+    return img
+
+
+def render_overlays(r: RenderInput, lit: np.ndarray, counts: np.ndarray,
+                    alpha_hist: np.ndarray) -> dict[str, QImage]:
+    """For each view, what to lay over it so only the ``lit`` colors stand out.
+
+    - Colors that aren't lit fade to black. If the selection contains dark
+      colors, they fade to grey instead: next to black, black can't stand out.
+    - Lit pixels that are partly transparent are painted solid, so they can be
+      seen. Completely transparent ones (alpha 0) stay invisible, because many
+      textures fill their empty areas with some color at alpha 0.
+
+    Args:
+        lit: For every color, is it selected?
+        counts: For every color, how many pixels use it.
+        alpha_hist: How many pixels have each original alpha (256 entries).
+
+    Views that need the same overlay get the same image.
+    """
+    table = np.arange(256) if r.alpha_table is None else r.alpha_table
+    see_through = bool(alpha_hist[table < 255].any())
+    empty = (table == 0) if alpha_hist[table == 0].any() else None
+    color_of = {"Original": lambda: r.colors, "Color Map": lambda: r.mask_lut[r.labels],
+                "Reconstruction": lambda: r.recon_lut[r.labels]}
+    weight = np.maximum(counts[lit], 1)
+    made: dict[object, QImage] = {}
+    out: dict[str, QImage] = {}
+    for view in r.views:
+        shown = color_of[view]().astype(np.uint32)               # (colors, 3)
+        bright = shown[lit] @ np.array([0.299, 0.587, 0.114])
+        # (a few stray dark pixels in a bright selection don't count)
+        dark = weight[bright < DARK].sum() > 0.02 * weight.sum()
+        key = (view,) if see_through else dark
+        if key not in made:
+            # One 32-bit value per pixel (0xAARRGGBB, with the colors already
+            # multiplied by the alpha), looked up in one step per pixel.
+            level = GREY * DIM // 255 if dark else 0
+            fade = DIM << 24 | level << 16 | level << 8 | level
+            solid = (255 << 24 | shown[:, 0] << 16 | shown[:, 1] << 8 | shown[:, 2]) \
+                if see_through else 0
+            made[key] = _draw_pixels(r, np.where(lit, solid, fade).astype(np.uint32), lit, empty)
+        out[view] = made[key]
+    return out

@@ -11,6 +11,7 @@ from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 
+from colormask_mapper import palette
 from colormask_mapper.ui.preferences import Prefs
 from colormask_mapper.ui.selection import Selection
 from conftest import TWELVE, make_stripes
@@ -232,7 +233,7 @@ def test_swapping_with_the_badge_leaves_the_selection(win, monkeypatch, selected
     slots = list(win.project.group_slot)
 
     def pick(menu, anchor):
-        next(a for a in menu.actions() if a.text().startswith(slots[1] + " ")).trigger()
+        next(a for a in menu.actions() if a.text().startswith(palette.SLOT_NAMES[slots[1]])).trigger()
     monkeypatch.setattr(RoundMenu, "show_below", pick)
     QTest.mouseClick(win.channels.rows[0][0].badge, LEFT)
     assert win.project.group_slot[:2] == [slots[1], slots[0]]

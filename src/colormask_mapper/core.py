@@ -630,6 +630,7 @@ class ColorMaskProject:
         del packed
         self.colors = _unpack_rgb(uniq)
         self.colors_lab = palette.srgb_to_lab(self.colors)
+        self._colors_linear = palette.srgb_to_linear(self.colors)
         self._packed_colors = uniq          # sorted: lets us look colors up fast
 
         self.labels = np.zeros(len(self.colors), dtype=np.int64)
@@ -637,6 +638,7 @@ class ColorMaskProject:
         # The color the user picked for each group, or None to use the
         # average of its original colors. Always as long as group_slot.
         self.output_colors: list[palette.RGB | None] = []
+        self._alpha_hist: np.ndarray | None = None
         self._update_counts()
 
     @classmethod
@@ -694,6 +696,14 @@ class ColorMaskProject:
             return np.full((self.height, self.width), 255, dtype=np.uint8)
         alpha = self.rgba[..., 3]
         return self.settings.alpha_table()[alpha] if self.settings.alpha_edited else alpha
+
+    @property
+    def alpha_hist(self) -> np.ndarray:
+        """How many pixels have each alpha value of the original image (256
+        entries). Counted once, because the image never changes."""
+        if self._alpha_hist is None:
+            self._alpha_hist = np.bincount(self.rgba[..., 3].ravel(), minlength=256)
+        return self._alpha_hist
 
     def _iter_neighbor_pairs(self):
         """Yield ``(a, b)`` color-index arrays for neighboring pixel pairs.
@@ -1026,7 +1036,7 @@ class ColorMaskProject:
         w = self.counts[members].astype(np.float64)
         if w.sum() <= 0:
             w = np.ones(len(members))
-        lin = palette.srgb_to_linear(self.colors[members])
+        lin = self._colors_linear[members]
         mean = (lin * w[:, None]).sum(axis=0) / w.sum()
         r, g_, b = (int(v) for v in palette.linear_to_srgb(mean))  # g_: `g` is the group arg
         return (r, g_, b)

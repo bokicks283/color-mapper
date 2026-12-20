@@ -18,6 +18,7 @@ import traceback
 from typing import Any, Callable
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+from shiboken6 import isValid
 
 
 class _JobSignals(QObject):
@@ -74,6 +75,8 @@ class JobRunner(QObject):
         self.label = label
 
         def finish(callback: Callable, value: Any) -> None:
+            if not isValid(self):        # the window was closed meanwhile
+                return
             self._job = None
             self.busyChanged.emit(False)
             try:

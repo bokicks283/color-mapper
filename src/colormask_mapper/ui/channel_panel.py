@@ -33,8 +33,8 @@ from collections.abc import Callable
 
 import numpy as np
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QEnterEvent, QMouseEvent
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QScrollArea, QSizePolicy, QVBoxLayout,
+from PySide6.QtGui import QAction, QColor, QEnterEvent, QIcon, QMouseEvent
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QMenu, QScrollArea, QSizePolicy, QVBoxLayout,
                                QWidget)
 
 from .. import palette
@@ -55,10 +55,20 @@ def slot_title(slot: str) -> str:
     return palette.SLOT_NAMES[slot]
 
 
-def channel_label(project: ColorMaskProject, g: int) -> str:
-    """How menus name a channel, e.g. "R   Red"."""
-    slot = project.group_slot[g]
-    return f"{slot}   {slot_title(slot)}"
+def letter_color(slot: str) -> str:
+    """The color of the letter on a channel's badge."""
+    return "#8a8a8a" if slot == "W" else "#ececec"
+
+
+def badge_icon(slot: str) -> QIcon:
+    """A channel's round letter badge, the same as on its card."""
+    return W.dot_icon(BADGE[slot], slot, letter_color(slot), FONT_LETTER)
+
+
+def add_channel(menu: QMenu, slot: str, text: str = "") -> QAction:
+    """Add a channel to a menu. Every menu that lists channels uses this, so
+    they all show the colored badges."""
+    return menu.addAction(badge_icon(slot), text or slot_title(slot))
 
 
 def readable_text(color: QColor) -> str:
@@ -191,7 +201,7 @@ class ChannelCard(QFrame):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def _update_tray_bar(self) -> None:
-        self.tray.set_bar_wanted(self._hovered or self.property("card") == "selected")
+        self.tray.set_bar_wanted(self._hovered)
 
     def enterEvent(self, event: QEnterEvent) -> None:
         self._hovered = True
@@ -211,7 +221,6 @@ class ChannelCard(QFrame):
             for child in self.findChildren(QWidget):
                 W.restyle(child)
             self._color_chevron()
-        self._update_tray_bar()
 
     def _color_chevron(self) -> None:
         """The round arrow on Merge Channel, in the card's current colors."""
@@ -245,6 +254,7 @@ class ChannelPanel(QScrollArea):
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setFrameShape(QFrame.Shape.NoFrame)
+        W.show_bar_on_hover(self)
         self.m, self.pal = metrics, pal
         self.inner = QWidget()
         self.column = QVBoxLayout(self.inner)
@@ -277,6 +287,7 @@ class ChannelPanel(QScrollArea):
             item = self.column.takeAt(0)
             w = item.widget() if item else None
             if w is not None:
+                w.hide()                     # (deleting happens a moment later)
                 w.deleteLater()
         self.rows = []
         if project is None:
@@ -304,9 +315,8 @@ class ChannelPanel(QScrollArea):
         W.add_shadow(hexcard, m, self.pal.shadow)
 
         slot = info.slot
-        letter_color = "#8a8a8a" if slot == "W" else "#ececec"
         card.badge.set_color(BADGE[slot])
-        card.badge.set_text(slot, letter_color)
+        card.badge.set_text(slot, letter_color(slot))
         card.name.setText(slot_title(slot))
         n = len(info.member_idx)
         card.coverage.setText(f"Coverage: {info.coverage * 100:.2f}%")
@@ -397,12 +407,12 @@ class ChannelPanel(QScrollArea):
             return
         menu = W.RoundMenu(self)
         for slot in palette.SLOT_KEYS:
-            text = f"{slot}   {slot_title(slot)}"
-            if slot in p.group_slot and p.group_slot[g] != slot:
+            text = slot_title(slot)
+            if p.group_slot[g] == slot:
+                text += "   (now)"
+            elif slot in p.group_slot:
                 text += "   (swap)"
-            act = menu.addAction(text)
-            act.setCheckable(True)
-            act.setChecked(p.group_slot[g] == slot)
+            act = add_channel(menu, slot, text)
             act.triggered.connect(lambda _c=False, s=slot: self.slotRequested.emit(g, s))
         menu.show_below(anchor)
 
@@ -413,7 +423,8 @@ class ChannelPanel(QScrollArea):
         menu = W.RoundMenu(self)
         for other in range(p.num_groups):
             if other != g:
-                act = menu.addAction(f"Into {channel_label(p, other)}")
+                slot = p.group_slot[other]
+                act = add_channel(menu, slot, f"Into {slot_title(slot)}")
                 act.triggered.connect(lambda _c=False, o=other: self.mergeRequested.emit(g, o))
         menu.show_below(anchor)
 
@@ -435,8 +446,9 @@ def move_menu(parent: QWidget, project: ColorMaskProject, idx: np.ndarray,
     here = np.unique(project.labels[idx])
     for g in range(project.num_groups):
         if len(here) > 1 or g != here[0]:        # moving to where they all are does nothing
-            act = menu.addAction(channel_label(project, g))
+            act = add_channel(menu, project.group_slot[g])
             act.triggered.connect(lambda _c=False, g=g: move(g))
     menu.addSeparator()
-    menu.addAction("New channel").triggered.connect(lambda _c=False: move(-1))
+    plus = W.dot_icon("#6c6c6c", "+", "#ececec")
+    menu.addAction(plus, "New channel").triggered.connect(lambda _c=False: move(-1))
     return menu

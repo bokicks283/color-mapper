@@ -28,7 +28,7 @@ from PySide6.QtCore import (QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSi
                             Signal)
 from PySide6.QtGui import (QColor, QEnterEvent, QFont, QIcon, QMouseEvent, QPainter, QPaintEvent,
                            QPainterPath, QPen, QPixmap, QResizeEvent)
-from PySide6.QtWidgets import (QCheckBox, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QAbstractScrollArea, QCheckBox, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
                                QLayout, QLayoutItem, QMenu, QPushButton, QScrollArea, QSizePolicy,
                                QSlider, QSplitter, QSplitterHandle, QToolButton, QWidget)
 
@@ -172,6 +172,68 @@ def card(kind: str = "dark") -> QFrame:
     f = QFrame()
     f.setProperty("card", kind)
     return f
+
+
+def paint_letter(p: QPainter, box: QRectF, text: str, color: QColor, family: str) -> None:
+    """Draw ``text`` exactly in the middle of ``box``.
+
+    ``drawText`` centers the *line*, which includes the room above and below
+    letters and the gap beside them, and those differ per letter. So we take
+    the letter's outline as a shape and center that.
+    """
+    f = QFont(family)
+    f.setBold(True)
+    f.setPixelSize(max(8, int(box.height() * 0.66)))
+    path = QPainterPath()
+    path.setFillRule(Qt.FillRule.WindingFill)    # (the fonts' strokes overlap)
+    path.addText(QPointF(0, 0), f, text)
+    p.fillPath(path.translated(box.center() - path.boundingRect().center()), color)
+
+
+def dot_icon(color: str, text: str, text_color: str, family: str = FONT_UI) -> QIcon:
+    """The round letter badge as an icon, e.g. for menu entries."""
+    d, ratio = theme.current()[1].px(22), 3      # drawn at 3x: sharp on every screen
+    pix = QPixmap(d * ratio, d * ratio)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    box = QRectF(pix.rect()).adjusted(1, 1, -1, -1)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(color))
+    p.drawEllipse(box)
+    paint_letter(p, box, text, QColor(text_color), family)
+    p.end()
+    pix.setDevicePixelRatio(ratio)
+    return QIcon(pix)
+
+
+class _HoverBar(QObject):
+    """See :func:`show_bar_on_hover`."""
+
+    def __init__(self, area: QAbstractScrollArea):
+        super().__init__(area)
+        self._area, self._bar = area, area.verticalScrollBar()
+        self._bar.sliderReleased.connect(lambda: self._show(self._area.underMouse()))
+        area.installEventFilter(self)
+        self._show(False)
+
+    def _show(self, on: bool) -> None:
+        if self._bar.property("shown") != on:
+            self._bar.setProperty("shown", on)
+            restyle(self._bar)
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Enter:
+            self._show(True)
+        elif event.type() == QEvent.Type.Leave and not self._bar.isSliderDown():
+            self._show(False)                    # (while dragging it, the mouse may leave)
+        return False
+
+
+def show_bar_on_hover(area: QAbstractScrollArea) -> None:
+    """Show the vertical scrollbar only while the mouse is over ``area``. It
+    keeps its space, so nothing moves when it appears."""
+    _HoverBar(area)
 
 
 class RoundMenu(QMenu):
@@ -474,12 +536,8 @@ class ColorDot(QWidget):
             circle.addEllipse(r)
             p.drawPath(circle.intersected(self.clip()))
         if self._text:
-            f = QFont(self._font_family)
-            f.setBold(True)
-            f.setPixelSize(max(8, int(self.height() * 0.62)))
-            p.setFont(f)
-            p.setPen(self._text_color)
-            p.drawText(r, Qt.AlignmentFlag.AlignCenter, self._text)
+            paint_letter(p, QRectF(self.rect()).adjusted(1, 1, -1, -1), self._text,
+                         self._text_color, self._font_family)
         p.end()
 
     # A widget that doesn't *accept* a mouse event passes it on to the widget
@@ -572,8 +630,8 @@ class OverlayBar(QWidget):
     """A thin scrollbar drawn on top of a :class:`SwatchTray`.
 
     A normal Qt scrollbar takes space from the content. This one floats over
-    the bottom of the swatches, and shows only while the channel card is
-    hovered or selected and there is something to scroll.
+    the bottom of the swatches, and shows only while the mouse is over the
+    channel card and there is something to scroll.
     """
 
     def __init__(self, tray: SwatchTray):
@@ -637,7 +695,7 @@ class SwatchTray(QScrollArea):
         self.horizontalScrollBar().rangeChanged.connect(lambda _a, _b: self._update_bar())
 
     def set_bar_wanted(self, on: bool) -> None:
-        """The card tells us when it's hovered or selected."""
+        """The card tells us when it's hovered."""
         self._bar_wanted = on
         self._update_bar()
 

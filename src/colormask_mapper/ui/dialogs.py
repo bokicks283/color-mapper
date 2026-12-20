@@ -19,7 +19,7 @@ don't snap.
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent
+from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPaintEvent
 from PySide6.QtWidgets import (QDialog, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSizeGrip, QVBoxLayout, QWidget)
 
@@ -119,6 +119,12 @@ class AppDialog(QDialog):
             self._grip.setGeometry(self.width() - edge - size.width(),
                                    self.height() - edge - size.height(), size.width(), size.height())
             self._grip.raise_()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        """Windows that stay open beside the main one pass Ctrl and +/- on to it."""
+        size_key = getattr(self.parent(), "size_key", None)
+        if self.isModal() or size_key is None or not size_key(event):
+            super().keyPressEvent(event)
 
     def add_buttons(self, ok: str = "OK", cancel: str = "Cancel") -> QPushButton:
         """The usual pair at the bottom right; returns the OK button."""

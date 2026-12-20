@@ -43,8 +43,8 @@ from typing import Any
 
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import (QAction, QCloseEvent, QGuiApplication, QImage, QKeySequence, QPixmap,
-                           QResizeEvent, QShowEvent)
+from PySide6.QtGui import (QAction, QCloseEvent, QGuiApplication, QImage, QKeyEvent, QKeySequence,
+                           QPixmap, QResizeEvent, QShowEvent)
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QMainWindow, QMenu,
                                QPushButton, QToolButton, QVBoxLayout, QWidget)
 
@@ -57,7 +57,7 @@ from .color_list import ColorListDialog
 from .color_tools import AlphaPanel, ColorPicker, ColorShiftDialog
 from .dialogs import ExportDialog, choose, inform
 from .preferences import Prefs, PreferencesDialog
-from .render import render_input, render_overlay, render_views
+from .render import render_input, render_overlays, render_views
 from .selection import Selection
 from .theme import build_stylesheet
 from .titlebar import TitleBar, native_frame_for
@@ -418,6 +418,34 @@ class MainWindow(QMainWindow):
             self.color_shift.apply_theme()
         W.restyle(self)
 
+    def size_key(self, event: QKeyEvent) -> bool:
+        """Ctrl and +/- change the UI size, with Shift the text size. Returns
+        whether ``event`` was one of them.
+
+        These aren't ``QAction`` shortcuts, because on many keyboards "+" is
+        itself Shift and "=". Qt would see Ctrl+Shift+= as "Ctrl and +" too,
+        and couldn't tell the two apart.
+        """
+        mods, key = event.modifiers(), event.key()
+        if not mods & Qt.KeyboardModifier.ControlModifier or mods & Qt.KeyboardModifier.AltModifier:
+            return False
+        step = (10 if key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal) else
+                -10 if key in (Qt.Key.Key_Minus, Qt.Key.Key_Underscore) else 0)
+        if not step:
+            return False
+        p = self.prefs
+        if is_shift(mods):
+            p.font_percent = max(70, min(200, p.font_percent + step))
+        else:
+            p.ui_percent = max(60, min(200, p.ui_percent + step))
+        self.apply_preferences()
+        self.set_status(f"Text size {p.font_percent}%" if is_shift(mods) else f"UI size {p.ui_percent}%")
+        return True
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if not self.size_key(event):
+            super().keyPressEvent(event)
+
     def preferences_dialog(self) -> None:
         PreferencesDialog(self.prefs, self.apply_preferences, self).exec()
 
@@ -571,7 +599,7 @@ class MainWindow(QMainWindow):
         self._render_next()
 
     def _update_overlay(self) -> None:
-        """Darken everything that isn't selected (latest request wins)."""
+        """Fade everything that isn't selected (latest request wins)."""
         p = self.project
         dim = p is not None and bool(self.selection) and not self._shift_open()
         if not dim:                              # (with Color Shift open you judge the real colors)
@@ -580,18 +608,20 @@ class MainWindow(QMainWindow):
         if self.overlays.busy:
             self._overlay_again = True           # once more when this one ends
         elif p is not None and dim:
-            lit = self.selection.lit(p.labels)
-            self.overlays.run(lambda: render_overlay(p.inverse, lit, p.width, p.height),
+            lit, counts = self.selection.lit(p.labels), p.counts
+            inp = render_input(p, tuple(self.viewport.visible_names()), self.preview_colors,
+                               self._preview_settings)
+            self.overlays.run(lambda: render_overlays(inp, lit, counts, p.alpha_hist),
                               self._show_overlay, self._job_failed("Drawing the selection"))
 
-    def _show_overlay(self, image: QImage) -> None:
+    def _show_overlay(self, images: dict[str, QImage]) -> None:
         if self._overlay_again:                  # the selection changed: this one is outdated
             self._overlay_again = False
             self._update_overlay()
             return
-        pixmap = QPixmap.fromImage(image)
-        for pane in self.viewport.panes.values():
-            pane.view.set_overlay(pixmap)
+        pixmaps = {id(image): QPixmap.fromImage(image) for image in images.values()}
+        for name, image in images.items():       # (views often share one)
+            self.viewport.panes[name].view.set_overlay(pixmaps[id(image)])
 
     def fit_views(self) -> None:
         for name in self.viewport.visible_names():
@@ -614,6 +644,7 @@ class MainWindow(QMainWindow):
         self._apply_tabs()
         if on:
             self._render_next()             # draws it if it's out of date
+            self._update_overlay()
 
     # -------------------------------------------------------- open / save --
 
@@ -1051,6 +1082,8 @@ class MainWindow(QMainWindow):
             self.channels.show_output_color(g, colors.get(g) or p.output_rgb(g),
                                             g in colors or p.is_color_edited(g))
         self.request_render(("Reconstruction",))
+        if self.selection:                       # it can contain the color itself
+            self._update_overlay()
 
     def reset_colors(self, groups: list[int]) -> None:
         """Give channels their original color back."""

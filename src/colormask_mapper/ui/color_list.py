@@ -50,6 +50,7 @@ class ColorGrid(QAbstractScrollArea):
         super().__init__(parent)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        W.show_bar_on_hover(self)
         self.viewport().setAutoFillBackground(False)      # paintEvent draws a rounded one
         self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
         self._project: ColorMaskProject | None = None

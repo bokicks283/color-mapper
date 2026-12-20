@@ -209,6 +209,18 @@ class Metrics:
     def gap(self) -> int:
         return self.px(12)
 
+    # -- slider --
+    # Qt draws a square handle as soon as its radius is more than half its
+    # width or height. Rounding each size by itself does that at most UI
+    # sizes, so both are made even, and the rest is worked out from them.
+    @property
+    def slider_handle(self) -> int:
+        return 2 * max(4, round(8 * self.ui_scale))
+
+    @property
+    def slider_groove(self) -> int:
+        return 2 * max(1, round(4 * self.ui_scale))
+
 
 # The theme in use. Dialogs and menus are created on the fly all over the app;
 # they read it here instead of having it passed through every call.
@@ -316,13 +328,13 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     QFrame[pill="group"] QToolButton:disabled {{ color: {p.muted}; }}
 
     /* ---- slider: track with a round handle ---- */
-    QSlider {{ min-height: {m.px(20)}px; background: transparent; }}
+    QSlider {{ min-height: {m.slider_handle + 4}px; background: transparent; }}
     QSlider::groove:horizontal {{
-        background: {p.mid}; height: {m.px(8)}px; border-radius: {m.px(4)}px;
+        background: {p.mid}; height: {m.slider_groove}px; border-radius: {m.slider_groove // 2}px;
     }}
     QSlider::handle:horizontal {{
-        background: {p.button}; width: {m.px(16)}px; height: {m.px(16)}px;
-        margin: -{m.px(4)}px 0; border-radius: {m.px(8)}px;
+        background: {p.button}; width: {m.slider_handle}px; height: {m.slider_handle}px;
+        margin: -{(m.slider_handle - m.slider_groove) // 2}px 0; border-radius: {m.slider_handle // 2}px;
     }}
     QSlider::handle:horizontal:hover {{ background: {p.button_hi}; }}
 
@@ -376,6 +388,8 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     QScrollBar::handle {{ background: {p.scroll}; border-radius: {m.px(3)}px; }}
     QScrollBar::handle:vertical {{ min-height: {m.px(40)}px; border-radius: {m.px(4)}px; }}
     QScrollBar::handle:horizontal {{ min-width: {m.px(30)}px; }}
+    /* widgets.show_bar_on_hover: invisible until the mouse is over the area */
+    QScrollBar[shown="false"]::handle {{ background: transparent; }}
     QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
     QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
@@ -384,10 +398,12 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     QMenu {{
         background: {p.button}; color: {p.button_text}; border: none;
         border-radius: {m.px(16)}px; padding: {m.px(7)}px;
+        icon-size: {m.px(22)}px;
     }}
     QMenu::item {{
         padding: {m.px(6)}px {m.px(18)}px; border-radius: {(m.pt(13) + m.px(12)) // 2}px;
     }}
+    QMenu::icon {{ padding-left: {m.px(9)}px; }}
     QMenu::item:selected {{ background: {p.active}; color: {p.active_text}; }}
     QMenu::item:disabled {{ color: {p.muted}; background: transparent; }}
     QMenu::separator {{ height: 1px; background: {p.button_hi}; margin: {m.px(4)}px {m.px(8)}px; }}
