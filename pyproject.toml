@@ -75,8 +75,8 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 # Non-Python files that must be installed with the package: the editor's
-# bundled fonts and their licenses.
-color_mapper = ["ui/fonts/*.ttf", "ui/fonts/*.txt"]
+# bundled fonts and their licenses, and the app icon.
+color_mapper = ["ui/fonts/*.ttf", "ui/fonts/*.txt", "ui/icons/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

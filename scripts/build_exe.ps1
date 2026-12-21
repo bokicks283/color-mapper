@@ -37,11 +37,15 @@ try {
                                   # With arguments, __main__.py attaches to the
                                   # terminal that started it, so CLI output still shows.
         "--name", "ColorMapper",
+        # The exe's own icon in Explorer and the taskbar (scripts\make_icon.py).
+        "--icon", "$RepoRoot\src\color_mapper\ui\icons\app.ico",
         "--paths", "src",         # where to find the color_mapper package
         # The bundled fonts (Roboto, Reem Kufi + their licenses). Format:
         # "<source folder>;<folder inside the exe>".
         # (absolute path: with --specpath, relative paths would start in build\)
         "--add-data", "$RepoRoot\src\color_mapper\ui\fonts;color_mapper\ui\fonts",
+        # The same icon for the windows (app.py loads it).
+        "--add-data", "$RepoRoot\src\color_mapper\ui\icons;color_mapper\ui\icons",
         # Dev-only packages must never end up in the shipped exe:
         "--exclude-module", "pytest",
         "--exclude-module", "_pytest",
