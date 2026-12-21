@@ -75,7 +75,7 @@ def test_prefs_round_trip(tmp_path):
 def test_window_shell(window):
     assert [b.text() for b in window.tab_buttons.values()] == \
         ["Original", "Color Map", "Reconstruction", "Alpha"]
-    assert "Import an image" in window.status.text()
+    assert "Open a texture" in window.status.text()
 
 
 def test_last_tab_cannot_be_switched_off(window):

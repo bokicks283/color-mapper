@@ -48,8 +48,11 @@ neighbor pairs      computed on the fly, band by band (see
 from __future__ import annotations
 
 import copy
+import io
 import itertools
 import json
+import os
+import zipfile
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -59,7 +62,15 @@ from PIL import Image
 from . import __version__, palette
 
 MAX_GROUPS = len(palette.SLOT_KEYS)  # 8: one group per slot, never more.
-PROJECT_SUFFIX = ".cmproj.json"
+# Project files. A .cmap is a ZIP file (like .docx): "project.json" with the
+# channels and settings, and the texture's own file in the folder "texture/".
+PROJECT_SUFFIX = ".cmap"
+OLD_PROJECT_SUFFIX = ".cmproj.json"     # before 1.0: the JSON alone, without the texture
+PROJECT_MEMBER = "project.json"
+TEXTURE_FOLDER = "texture/"
+# The layout of project.json and _colors.json. It goes up only when that
+# layout changes in a way older versions can't read, not with every version.
+FORMAT = 1
 # Detail-aware merging compares every pair of clusters, so images with more
 # distinct colors than this are first pre-reduced to this many clusters with
 # k-means. 256 keeps each merge step tiny (256 x 256 numbers) while being far
@@ -141,14 +152,16 @@ class Settings:
         ones get their default. Before version 0.3.0 the alpha mode was a
         yes/no setting called ``ignore_alpha``."""
         known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        if "channel_count" in data:              # (called "k" before 1.0)
+            known["k"] = data["channel_count"]
         if data.get("ignore_alpha"):
             known.setdefault("alpha_mode", "ignore")
         return cls(**known)
 
     def to_dict(self) -> dict:
-        """For JSON files. Includes the old ``ignore_alpha`` for scripts (and
-        older versions of this app) that know only that."""
-        return {**asdict(self), "ignore_alpha": self.alpha_mode == "ignore"}
+        """For JSON files, which call ``k`` "channel_count"."""
+        values = asdict(self)
+        return {"channel_count": values.pop("k"), **values}
 
     def validate(self) -> None:
         if not 1 <= self.k <= MAX_GROUPS:
@@ -615,6 +628,85 @@ def looks_see_through(table: np.ndarray, alpha_hist: np.ndarray) -> bool:
     return bool(alpha_hist[(table.reshape(-1, 256) < 255).any(axis=0)].any())
 
 
+class ProjectError(ValueError):
+    """A project file that can't be used. The message says why, for people."""
+
+
+def check_format(data: object, name: str) -> dict:
+    """``data`` if it looks like a project this version can read."""
+    if not isinstance(data, dict):
+        raise ProjectError(f"{name} isn't a Color Mapper project.")
+    fmt = data.get("format", 1)                  # (projects before 1.0 have none)
+    if not isinstance(fmt, int):
+        raise ProjectError(f"{name} isn't a Color Mapper project.")
+    if fmt > FORMAT:
+        raise ProjectError(f"{name} was saved by a newer version of Color Mapper. Please update.")
+    return data
+
+
+def read_project(path: str | Path) -> dict:
+    """The channels and settings of a project file: a .cmap, or the JSON of
+    a project from before 1.0. The texture isn't read."""
+    path = Path(path)
+    try:
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as z:
+                raw = z.read(PROJECT_MEMBER)
+        else:
+            raw = path.read_bytes()
+        data = json.loads(raw.decode("utf-8"))
+    except (KeyError, zipfile.BadZipFile, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ProjectError(f"{path.name} isn't a Color Mapper project.") from exc
+    return check_format(data, path.name)
+
+
+def read_cmap(path: Path) -> tuple[dict, str, bytes]:
+    """A .cmap's project, and the name and bytes of its texture."""
+    data = read_project(path)
+    if not zipfile.is_zipfile(path):
+        raise ProjectError(f"{path.name} is a project from before 1.0, without its texture. Open "
+                           "the texture first, then use File > Use channels from a project.")
+    with zipfile.ZipFile(path) as z:
+        members = [n for n in z.namelist() if n.startswith(TEXTURE_FOLDER) and not n.endswith("/")]
+        if not members:
+            raise ProjectError(f"{path.name} has no texture in it.")
+        return data, members[0], z.read(members[0])
+
+
+@dataclass(frozen=True)
+class TextureFile:
+    """Where the texture's own file can be read again, to put it into a
+    project when saving. (Not kept in memory: an 8k TGA is 268 MB.)
+
+    ``path`` is the texture itself, or the .cmap holding it as ``member``.
+    ``stamp`` (size and time of the last change) tells whether the file is
+    still the one that was opened.
+    """
+    name: str
+    path: Path
+    member: str | None = None
+    stamp: tuple[int, int] = (0, 0)
+
+    @classmethod
+    def at(cls, path: str | Path, name: str | None = None, member: str | None = None) -> "TextureFile":
+        path = Path(path)
+        st = path.stat()
+        return cls(Path(name or path.name).name, path, member, (st.st_size, st.st_mtime_ns))
+
+    def read(self) -> bytes | None:
+        """The file's bytes, or None if it changed or is gone since."""
+        try:
+            st = self.path.stat()
+            if (st.st_size, st.st_mtime_ns) != self.stamp:
+                return None
+            if self.member is None:
+                return self.path.read_bytes()
+            with zipfile.ZipFile(self.path) as z:
+                return z.read(self.member)
+        except (OSError, KeyError, zipfile.BadZipFile):
+            return None
+
+
 def _read_alpha_edit(project: dict, group: dict) -> AlphaEdit:
     """A channel's alpha edits from a project file. Test builds before 0.3.0
     saved one set for the whole image, among the settings."""
@@ -719,10 +811,11 @@ class ColorMapProject:
     # -- construction -------------------------------------------------------
 
     def __init__(self, image: Image.Image, settings: Settings | None = None,
-                 source_path: str | Path | None = None):
+                 source_path: str | Path | None = None, texture: TextureFile | None = None):
         self.settings = settings or Settings()
         self.settings.validate()
         self.source_path = Path(source_path) if source_path else None
+        self.texture = texture                   # its file, for saving projects
 
         # Convert to RGBA so every image (RGB, palette, grayscale, 16-bit...)
         # looks the same to the rest of the code: (H, W, 4) uint8.
@@ -767,14 +860,37 @@ class ColorMapProject:
         # as a guard against "decompression bomb" files from the internet.
         # These are the user's own textures, so any size is allowed. The old
         # limit is restored afterwards so other code using Pillow is unaffected.
+        return cls._decode(path, settings, path, TextureFile.at(path))
+
+    @classmethod
+    def _decode(cls, source: str | Path | io.BytesIO, settings: Settings | None,
+                source_path: str | Path, texture: TextureFile) -> "ColorMapProject":
         old_limit = Image.MAX_IMAGE_PIXELS
         Image.MAX_IMAGE_PIXELS = None
         try:
-            with Image.open(path) as img:
+            with Image.open(source) as img:
                 img.load()  # read pixels now, before the file is closed
-                return cls(img, settings, source_path=path)
+                return cls(img, settings, source_path=source_path, texture=texture)
         finally:
             Image.MAX_IMAGE_PIXELS = old_limit
+
+    @classmethod
+    def open_project(cls, path: str | Path) -> "ColorMapProject":
+        """Open a .cmap: its texture, with its channels and settings.
+
+        ``source_path`` becomes the texture's name next to the .cmap, so
+        exports go there and keep the texture's name.
+        """
+        path = Path(path)
+        data, member, raw = read_cmap(path)
+        name = Path(member).name
+        try:
+            project = cls._decode(io.BytesIO(raw), None, path.parent / name,
+                                  TextureFile.at(path, name, member))
+        except (OSError, ValueError) as exc:     # (Pillow: not an image it can read)
+            raise ProjectError(f"The texture in {path.name} can't be read: {exc}") from exc
+        project.apply_project(data)
+        return project
 
     # -- alpha policy -------------------------------------------------------
 
@@ -1142,7 +1258,7 @@ class ColorMapProject:
         - ``mean_delta_e`` / ``p95_delta_e``: per-pixel color error (Lab ΔE)
           between the original and the reconstruction, averaged / the value
           95% of pixels stay under. Below ~1 is invisible side by side.
-        - ``edges_kept``: of all neighboring pixel pairs that differ in the
+        - ``detail_kept``: of all neighboring pixel pairs that differ in the
           original, the fraction that still differ in the reconstruction.
           This is "how much of the detail survived" (0..1).
         - ``contrast_kept``: the total color difference across those
@@ -1204,12 +1320,12 @@ class ColorMapProject:
         assert self._fidelity_base is not None
         pairs, before_sum = self._fidelity_base
         if pairs == 0:                       # flat image: nothing to lose
-            edges_kept = contrast_kept = 1.0
+            detail_kept = contrast_kept = 1.0
         else:
-            edges_kept = kept / pairs
+            detail_kept = kept / pairs
             contrast_kept = after_sum / before_sum if before_sum > 0 else 1.0
         return {"mean_delta_e": round(mean_err, 3), "p95_delta_e": round(p95, 3),
-                "edges_kept": round(edges_kept, 4), "contrast_kept": round(contrast_kept, 4)}
+                "detail_kept": round(detail_kept, 4), "contrast_kept": round(contrast_kept, 4)}
 
     @property
     def fidelity_is_quick(self) -> bool:
@@ -1237,7 +1353,7 @@ class ColorMapProject:
         """:meth:`fidelity_report` as one short line (ASCII only, so it prints
         on any Windows console)."""
         f = self.fidelity_report()
-        return (f"detail kept {f['edges_kept']:.1%}, contrast {f['contrast_kept']:.1%}, "
+        return (f"detail kept {f['detail_kept']:.1%}, contrast {f['contrast_kept']:.1%}, "
                 f"color error dE {f['mean_delta_e']:.2f} (95% under {f['p95_delta_e']:.2f})")
 
     def _weighted_lab_mean(self, members: np.ndarray) -> np.ndarray:
@@ -1617,6 +1733,7 @@ class ColorMapProject:
                 })
             slots.append(entry)
         return {
+            "format": FORMAT,
             "tool": "color-mapper",
             "version": __version__,
             "source": self.source_path.name if self.source_path else None,
@@ -1664,7 +1781,7 @@ class ColorMapProject:
         """Write the chosen output files and return their paths.
 
         Files: ``<stem>_mask.<ext>``, ``<stem>_colors.json``, ``<stem>_colors.txt``,
-        ``<stem>_reconstruction.<ext>`` and ``<stem>.cmproj.json``.
+        ``<stem>_reconstruction.<ext>`` and ``<stem>.cmap`` (the project).
 
         Args:
             save_mask, save_text, save_json, save_reconstruction, save_project:
@@ -1763,14 +1880,16 @@ class ColorMapProject:
 
     # -- project files (save / re-apply manual edits) -----------------------
 
-    def project_dict(self) -> dict:
-        """The editable mapping as plain JSON-friendly data."""
+    def project_dict(self, texture: str | None = None) -> dict:
+        """The editable mapping as plain JSON-friendly data: the
+        "project.json" of a .cmap. ``texture`` is the texture's file name in it."""
         return {
+            "format": FORMAT,
             "tool": "color-mapper",
             "version": __version__,
-            "source": str(self.source_path) if self.source_path else None,
+            "texture": texture or (self.source_path.name if self.source_path else None),
             "settings": self.settings.to_dict(),
-            "groups": [
+            "channels": [
                 {"slot": slot,
                  # The color picked by the user (null = not edited), and the original.
                  "output_hex": palette.rgb_to_hex(self.output_rgb(g)) if self.is_color_edited(g) else None,
@@ -1784,7 +1903,39 @@ class ColorMapProject:
         }
 
     def save_project(self, path: str | Path) -> None:
-        Path(path).write_text(json.dumps(self.project_dict(), indent=1), encoding="utf-8")
+        """Write a .cmap: the project and the texture's own file.
+
+        If the texture's file changed or is gone since it was opened, the
+        image as the app has it goes in instead, as a PNG. Only the file's
+        name is stored, not its folder.
+
+        It's written to a temporary file first and then put in place, so a
+        failed save never leaves a broken project behind.
+        """
+        path = Path(path)
+        raw = self.texture.read() if self.texture is not None else None
+        if raw is not None and self.texture is not None:
+            name = self.texture.name
+        else:
+            name = (self.source_path.stem if self.source_path else "texture") + ".png"
+            buffer = io.BytesIO()
+            Image.fromarray(self.rgba, "RGBA").save(buffer, "PNG")
+            raw = buffer.getvalue()
+        # Compressed images are stored as they are: zipping them again only costs time.
+        packed = Path(name).suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp")
+        temp = path.with_name(path.name + ".tmp")
+        try:
+            with zipfile.ZipFile(temp, "w") as z:
+                z.writestr(PROJECT_MEMBER, json.dumps(self.project_dict(name), indent=1),
+                           compress_type=zipfile.ZIP_DEFLATED)
+                z.writestr(TEXTURE_FOLDER + name, raw,
+                           compress_type=zipfile.ZIP_DEFLATED if packed else zipfile.ZIP_STORED)
+            os.replace(temp, path)
+        except BaseException:
+            temp.unlink(missing_ok=True)
+            raise
+        # From now on the texture can also come from here, if the original moves.
+        self.texture = TextureFile.at(path, name, TEXTURE_FOLDER + name)
 
     def apply_project(self, data: dict | str | Path, apply_settings: bool = True) -> int:
         """Re-apply a saved mapping (from :meth:`project_dict`) to this image.
@@ -1801,13 +1952,15 @@ class ColorMapProject:
         # would still look like `data["groups"]` on a str/Path. A new variable
         # with its own annotation gives the checker (and the reader) one clear
         # type from here on.
-        project: dict = data if isinstance(data, dict) else \
-            json.loads(Path(data).read_text(encoding="utf-8"))
+        project: dict = check_format(data, "The project") if isinstance(data, dict) else \
+            read_project(data)
         if apply_settings and "settings" in project:
             self.settings = Settings.from_dict(project["settings"])
             self.settings.validate()
 
-        groups = project["groups"]
+        groups = project.get("channels", project.get("groups"))   # ("groups" before 1.0)
+        if not isinstance(groups, list):
+            raise ProjectError("The project has no channels.")
         if not groups or len(groups) > MAX_GROUPS:
             raise ValueError("Project must contain 1-8 channels.")
         alpha_edits = [_read_alpha_edit(project, grp) if apply_settings else NO_ALPHA_EDIT

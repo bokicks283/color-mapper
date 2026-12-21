@@ -158,9 +158,9 @@ def test_pixels_are_only_counted_again_when_needed(proj, monkeypatch):
 
 def test_project_files(proj, tmp_path):
     proj.set_alpha_edit([2], strength=30, contrast=-20, invert=True)
-    proj.save_project(tmp_path / "a.cmproj.json")
+    proj.save_project(tmp_path / "a.cmap")
     again = ColorMapProject(fading())
-    again.apply_project(tmp_path / "a.cmproj.json")
+    again.apply_project(tmp_path / "a.cmap")
     assert again.alpha_edits == proj.alpha_edits
     assert np.array_equal(np.asarray(again.render_mask()), np.asarray(proj.render_mask()))
     check_counts(again)
@@ -168,7 +168,7 @@ def test_project_files(proj, tmp_path):
     assert slot["alpha_edits"] == {"strength": 30, "contrast": -20, "invert": True}
 
     old = proj.project_dict()                             # one set for the whole image
-    for group in old["groups"]:
+    for group in old["channels"]:
         del group["alpha_edits"]
     old["settings"].update(alpha_strength=80, alpha_contrast=5, alpha_invert=True)
     again.apply_project(old)

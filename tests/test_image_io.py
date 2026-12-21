@@ -108,7 +108,7 @@ def test_tiny_images_work_end_to_end(size, tmp_path):
 def test_fully_transparent_image_works(tmp_path):
     proj = ColorMapProject(noisy_image(alpha=0))
     proj.auto_group()
-    assert proj.fidelity_report()["edges_kept"] == 1.0     # nothing counted, nothing lost
+    assert proj.fidelity_report()["detail_kept"] == 1.0     # nothing counted, nothing lost
     proj.export(tmp_path)
 
 

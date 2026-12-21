@@ -49,8 +49,9 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QMainWind
                                QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, palette, updater
-from ..core import MAX_GROUPS, PROJECT_SUFFIX, AlphaEdit, ColorMapProject, Settings, Snapshot
-from . import theme
+from ..core import (MAX_GROUPS, OLD_PROJECT_SUFFIX, PROJECT_SUFFIX, AlphaEdit, ColorMapProject,
+                    Settings, Snapshot)
+from . import file_types, theme
 from . import widgets as W
 from .channel_panel import ChannelPanel, badge_icon, move_menu, swatch_info
 from .color_list import ALL, ColorListDialog
@@ -66,8 +67,13 @@ from .update_dialog import UpdateDialog
 from .viewport import ViewportArea
 from .workers import JobRunner
 
-IMAGE_FILTER = "Images (*.png *.tga *.jpg *.jpeg *.bmp *.tif *.tiff *.webp);;All files (*.*)"
-PROJECT_FILTER = f"ColorMask projects (*{PROJECT_SUFFIX});;All files (*.*)"
+IMAGES = "*.png *.tga *.jpg *.jpeg *.bmp *.tif *.tiff *.webp"
+OPEN_FILTER = (f"Images and projects ({IMAGES} *{PROJECT_SUFFIX});;Images ({IMAGES});;"
+               f"Projects (*{PROJECT_SUFFIX});;All files (*.*)")
+PROJECT_FILTER = f"Color Mapper projects (*{PROJECT_SUFFIX})"
+# For "Use channels from a project": projects from before 1.0 work there too.
+CHANNELS_FILTER = (f"Projects (*{PROJECT_SUFFIX} *{OLD_PROJECT_SUFFIX});;"
+                   "All files (*.*)")
 TABS = {                        # the views, and what they show
     "Original": "the image as it is",
     "Color Map": "the mask that goes into Unreal",
@@ -189,8 +195,9 @@ class MainWindow(QMainWindow):
 
     def _build_title_bar(self) -> None:
         file_menu, edit_menu, help_menu = (W.RoundMenu(self) for _ in range(3))
-        self.act_open = self._action(file_menu, "Import image...", self.open_image_dialog, "Ctrl+O")
-        self.act_load = self._action(file_menu, "Load project...", self.load_project_dialog)
+        self.act_open = self._action(file_menu, "Open...", self.open_image_dialog, "Ctrl+O")
+        self.act_load = self._action(file_menu, "Use channels from a project...",
+                                     self.load_project_dialog)
         self.act_save = self._action(file_menu, "Save project", self.save_project, "Ctrl+S")
         self.act_save_as = self._action(file_menu, "Save project as...", self.save_project_as,
                                         "Ctrl+Shift+S")
@@ -427,6 +434,20 @@ class MainWindow(QMainWindow):
         if not self.size_key(event):
             super().keyPressEvent(event)
 
+    def check_file_type(self) -> None:
+        """At the start of the exe: ask once whether .cmap files should open
+        with it, and keep the registry pointing at this exe if so."""
+        exe = updater.running_exe()
+        if exe is None:
+            return
+        if not self.prefs.file_type:
+            answer = choose(self, "Project files",
+                            "Open .cmap project files with Color Mapper when you double-click them?\n\n"
+                            "This is only for your Windows user. You can change it in Preferences.",
+                            ["Not now", "Yes"])
+            self.prefs.file_type = "on" if answer == "Yes" else "off"
+        file_types.sync(exe, self.prefs.file_type == "on")
+
     def preferences_dialog(self) -> None:
         PreferencesDialog(self.prefs, self.apply_preferences, self).exec()
 
@@ -439,7 +460,7 @@ class MainWindow(QMainWindow):
     def show_status(self) -> None:
         """What the status bar says when there's nothing special to report."""
         if self.project is None:
-            self.set_status("Import an image to start (File > Import image, or Ctrl+O).")
+            self.set_status("Open a texture or a project to start (File > Open, or Ctrl+O).")
         else:
             self.status.show_pills(self._status_pills(self.project))
 
@@ -469,7 +490,7 @@ class MainWindow(QMainWindow):
             (f"{p.width}\u00d7{p.height}, {total:,} pixel{'s' * (total != 1)}, "
              f"{len(p.colors):,} color{'s' * (len(p.colors) != 1)}, "
              f"{p.num_groups} channel{'s' * (p.num_groups != 1)}", ""),        # (says it all)
-            (f"Detail kept {f['edges_kept']:.1%}" if f else "Detail kept ...",
+            (f"Detail kept {f['detail_kept']:.1%}" if f else "Detail kept ...",
              "Of all neighboring pixels that differ in your texture, how many are still in\n"
              "different channels. Higher keeps more grain, borders and scratches.\n"
              "Invisible differences count too, so a noisy texture can score low and still\n"
@@ -551,7 +572,7 @@ class MainWindow(QMainWindow):
                 action.setEnabled(on)
         # Buttons also say why they're off.
         wait = "" if idle else "Busy, one moment"
-        need = wait if has else "Import an image first"
+        need = wait if has else "Open a texture first"
         edited = p is not None and any(p.is_output_edited(g) for g in range(p.num_groups))
         for on, why, *widgets in (
                 (idle, wait, t.import_button),
@@ -586,7 +607,7 @@ class MainWindow(QMainWindow):
             self.k_stepper.setValue(s.k)
             v.detail.setValue(s.detail_balance)
         for pane in self.viewport.panes.values():
-            pane.set_hint("" if has else "Import an image to start.")
+            pane.set_hint("" if has else "Open a texture or a project to start.")
         self._sync_actions()
         self._update_fidelity()
         if self.color_list is not None and self.color_list.isVisible() and p is not None:
@@ -697,12 +718,23 @@ class MainWindow(QMainWindow):
         return self.prefs.last_dir
 
     def open_image_dialog(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Import image", self._start_dir(), IMAGE_FILTER)
+        path, _ = QFileDialog.getOpenFileName(self, "Open", self._start_dir(), OPEN_FILTER)
         if path and self.may_discard():
             self.open_image(path)
 
     def open_image(self, path: str | Path) -> None:
-        """Load and auto-assign on a worker thread (big images take seconds)."""
+        """Open a texture, or a project (.cmap). For a texture, Auto Assign
+        runs right away. Both on a worker thread: big images take seconds."""
+        name = Path(path).name
+        if name.lower().endswith(PROJECT_SUFFIX):
+            self.jobs.run(lambda: ColorMapProject.open_project(path),
+                          lambda project: self._opened(project, path, Path(path)),
+                          self._job_failed(f"Opening {name}"), f"Opening {name}...")
+            return
+        if name.lower().endswith(OLD_PROJECT_SUFFIX):
+            inform(self, APP_NAME, f"{name} is a project from before 1.0, without its texture.\n\n"
+                   "Open the texture first, then use File > Use channels from a project.")
+            return
         settings = Settings(image_format=self.prefs.export_format)
         if self.project is not None:          # keep the user's alpha/channel choices
             s = self.project.settings
@@ -715,34 +747,38 @@ class MainWindow(QMainWindow):
             project.auto_group()
             return project
 
-        def done(project: ColorMapProject) -> None:
-            self.project = project
-            self.selection.clear()
-            self._similar = None
-            self.undo_stack, self.redo_stack = [], []
-            self.close_color_shift()
-            self.project_path, self._saved = None, project.snapshot()
-            self.export_names = {}
-            if self.color_list is not None:
-                self.color_list.hide()
-            self.prefs.last_dir = str(Path(path).parent)
-            self.viewport.clear_images()
-            self.refresh()
+        self.jobs.run(work, lambda project: self._opened(project, path, None),
+                      self._job_failed(f"Opening {name}"), f"Opening {name}...")
 
-        self.jobs.run(work, done, self._job_failed(f"Opening {Path(path).name}"),
-                      f"Opening {Path(path).name}...")
+    def _opened(self, project: ColorMapProject, path: str | Path, project_path: Path | None) -> None:
+        """Show a texture or project that was just opened. ``project_path``:
+        the .cmap it came from, where Ctrl+S saves."""
+        self.project = project
+        self.selection.clear()
+        self._similar = None
+        self.undo_stack, self.redo_stack = [], []
+        self.close_color_shift()
+        self.project_path, self._saved = project_path, project.snapshot()
+        self.export_names = {}
+        if self.color_list is not None:
+            self.color_list.hide()
+        self.prefs.last_dir = str(Path(path).parent)
+        self.viewport.clear_images()
+        self.refresh()
 
     def load_project_dialog(self) -> None:
         if not self.project:
-            inform(self, APP_NAME, "Import the image first, then load its project.")
+            inform(self, APP_NAME, "Open a texture first, then use the channels of a project on it.")
             return
-        path, _ = QFileDialog.getOpenFileName(self, "Load project", self._start_dir(),
-                                              PROJECT_FILTER)
+        path, _ = QFileDialog.getOpenFileName(self, "Use channels from a project", self._start_dir(),
+                                              CHANNELS_FILTER)
         if not path:
             return
         self.load_project(path)
 
     def load_project(self, path: str | Path) -> None:
+        """Use the channels, colors and settings of a project on the open
+        texture (one undo step). Colors it doesn't know go to the closest."""
         p = self.project
         if p is None:
             return
@@ -755,13 +791,12 @@ class MainWindow(QMainWindow):
 
         def loaded(missing: int) -> None:
             self.selection.clear()
-            self.project_path, self._saved = Path(path), p.snapshot()
             # After the window has redrawn, which sets its own status text.
             QTimer.singleShot(0, lambda: self.set_status(
-                f"Project applied. {missing:,} colors not in the project were "
+                f"Channels of {Path(path).name} applied. {missing:,} colors not in it were "
                 "matched to the nearest channel."))
 
-        self._change(apply, loaded, background=self._is_big(), label="Loading the project...")
+        self._change(apply, loaded, background=self._is_big(), label="Applying the channels...")
 
     def export_dialog(self) -> None:
         p = self.project
@@ -831,7 +866,7 @@ class MainWindow(QMainWindow):
         name, _ = QFileDialog.getSaveFileName(self, "Save project", str(start), PROJECT_FILTER)
         if not name:
             return False
-        if not name.endswith(".json"):
+        if not name.lower().endswith(PROJECT_SUFFIX):
             name += PROJECT_SUFFIX
         return self._write_project(Path(name))
 
@@ -841,7 +876,8 @@ class MainWindow(QMainWindow):
             return False
         self._apply_open_shift()
         try:
-            p.save_project(path)
+            with W.busy_cursor():                # (a big texture takes a moment)
+                p.save_project(path)
         except OSError as exc:
             inform(self, APP_NAME, f"Could not save the project:\n{exc}")
             return False
@@ -1360,7 +1396,7 @@ class MainWindow(QMainWindow):
 
 
 HELP_TEXT = """\
-1. File > Import image (PNG, TGA, JPG, BMP, TIFF...). Its colors are sorted
+1. File > Open a texture (PNG, TGA, JPG, BMP, TIFF...). Its colors are sorted
    into up to 8 channels automatically.
 
 2. Adjust the channels on the left:
@@ -1391,8 +1427,9 @@ HELP_TEXT = """\
 5. File > Export (Ctrl+E). Import the _mask image into Unreal and paste each
    channel's color code into its material parameter.
 
-6. File > Save project (Ctrl+S) keeps your channels and colors. To continue
-   later, import the same image and use File > Load project.
+6. File > Save project (Ctrl+S) writes a .cmap file with the texture, the
+   channels and the colors. Open it later to go on, or double-click it.
+   File > Use channels from a project puts its channels on another texture.
 
 Viewport: mouse wheel zooms, middle-drag or Shift+drag pans, F fits.
 Ctrl+Z undoes, Ctrl+Y redoes. Ctrl and + or - changes the UI size, with

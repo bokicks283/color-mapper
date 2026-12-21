@@ -9,6 +9,7 @@ from PIL import Image
 
 from color_mapper import palette
 from color_mapper.core import AlphaEdit, ColorMapProject, Settings
+from color_mapper.core import read_project
 from conftest import TWELVE, make_stripes
 
 
@@ -167,14 +168,15 @@ def test_undo_restores_colors_and_alpha_but_not_the_file_type(proj):
 def test_project_file_keeps_picked_colors_and_old_files_load(proj, tmp_path, twelve_color_image):
     proj.set_output_color(2, (10, 200, 30))
     proj.set_alpha_edit(strength=80)
-    path = tmp_path / "a.cmproj.json"
+    path = tmp_path / "a.cmap"
     proj.save_project(path)
     again = ColorMapProject(twelve_color_image)
     again.apply_project(path)
     assert again.output_rgb(2) == (10, 200, 30) and not again.is_color_edited(0)
     assert again.alpha_edits == [AlphaEdit(80)] * again.num_groups
 
-    old = json.loads(path.read_text(encoding="utf-8"))      # as written by v0.2.0
+    old = read_project(path)                                # as written by v0.2.0
+    old["groups"] = old.pop("channels")
     for grp in old["groups"]:
         del grp["output_hex"], grp["original_hex"], grp["alpha_edits"]
     again.apply_project(old)

@@ -15,7 +15,7 @@ Examples::
 
     color-mapper crate.png
     color-mapper crate.png -o out -k 6 --reconstruction
-    color-mapper textures/ --mapping crate.cmproj.json   # batch, same mapping
+    color-mapper textures/ --mapping crate.cmap          # batch, same channels
     color-mapper sign.png --ignore-alpha
     color-mapper planks.png --detail-balance 0.5        # favour grain/detail
     color-mapper crate.png --format tga                 # crate_mask.tga
@@ -54,8 +54,9 @@ def build_parser() -> argparse.ArgumentParser:
     # Older name, kept so existing scripts keep working; hidden from --help.
     # (The code and project files still say "group": see HOW_IT_WORKS.md.)
     p.add_argument("--groups", type=int, dest="channels", help=argparse.SUPPRESS)
-    p.add_argument("--mapping", type=Path, metavar="PROJECT.cmproj.json",
-                   help="re-apply a mapping saved by the GUI instead of auto-assigning")
+    p.add_argument("--mapping", type=Path, metavar="PROJECT.cmap",
+                   help="use the channels of a saved project (.cmap, or .cmproj.json from "
+                        "before 1.0) instead of auto-assigning")
 
     # A "mutually exclusive group": argparse errors if both are given.
     alpha = p.add_mutually_exclusive_group()
@@ -80,7 +81,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reconstruction", action="store_true",
                    help="also save <name>_reconstruction.<ext> (preview of the final look)")
     p.add_argument("--no-project", action="store_true",
-                   help="don't write the <name>.cmproj.json project file")
+                   help="don't write the <name>.cmap project file")
     p.add_argument("--check-update", action="store_true",
                    help="check GitHub for a newer version and exit")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")

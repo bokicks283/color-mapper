@@ -15,11 +15,13 @@ from typing import Callable
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QWidget
 
+from .. import updater
 from ..core import IMAGE_FORMATS
 from ..palette import CODE_STYLES
+from . import file_types
 from .dialogs import AppDialog, form_grid
 from .theme import THEMES, Metrics, Palette
-from .widgets import PillSelect, Stepper
+from .widgets import PillSelect, Stepper, Toggle
 
 ORG = APP = "ColorMapper"
 OLD_NAME = "ColorMaskMapper"                     # the app's name before 1.0
@@ -153,6 +155,17 @@ class Prefs:
         self.store.setValue("stacked_views", int(on))
 
     @property
+    def file_type(self) -> str:
+        """Should .cmap files open with this app? "on", "off", or "" while
+        the user wasn't asked yet (see ui/file_types.py)."""
+        value = str(self._get("file_type", ""))
+        return value if value in ("on", "off") else ""
+
+    @file_type.setter
+    def file_type(self, value: str) -> None:
+        self.store.setValue("file_type", value)
+
+    @property
     def last_dir(self) -> str:
         return str(self._get("last_dir", ""))
 
@@ -185,10 +198,16 @@ class PreferencesDialog(AppDialog):
                     "as in Unreal (FF = solid).\nA channel that isn't solid always shows them.")
         self.fmt_box = PillSelect([f.upper() for f in IMAGE_FORMATS], prefs.export_format.upper(),
                                   tooltip="The file type the Export window starts with")
+        self.file_box = Toggle(
+            "Open .cmap files with this app", prefs.file_type == "on",
+            tooltip="Project files then show this app's icon and open with a double-click.\n"
+                    "Only for your Windows user, and only for the exe.")
+        self.file_box.setEnabled(updater.running_exe() is not None)
         self.body.addLayout(form_grid([("Theme", self.theme_box), ("Text size", self.font_box),
                                        ("UI size (zoom)", self.ui_box),
                                        ("Color codes", self.code_box),
-                                       ("Default export type", self.fmt_box)]))
+                                       ("Default export type", self.fmt_box),
+                                       ("Project files", self.file_box)]))
         self.add_buttons()
 
         self.theme_box.currentTextChanged.connect(self._apply)
@@ -210,6 +229,14 @@ class PreferencesDialog(AppDialog):
         self.fmt_box.refresh()
         self.code_box.refresh()
         self.adjustSize()
+
+    def accept(self) -> None:
+        # Only on OK: this one changes Windows, not just the app.
+        on = self.file_box.isChecked()
+        if self.file_box.isEnabled() and (self.prefs.file_type == "on") != on:
+            self.prefs.file_type = "on" if on else "off"
+            file_types.sync(updater.running_exe(), on)
+        super().accept()
 
     def reject(self) -> None:
         theme, font, ui, fmt, self.prefs.code_style = self._start

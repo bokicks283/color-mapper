@@ -59,7 +59,7 @@ def test_status_pills(win):
     f = p.fidelity_report()
     texts = [pill.text() for pill in bar.pills if not pill.isHidden()]
     assert texts[1:] == ["72\u00d710, 720 pixels, 12 colors, 8 channels",
-                         f"Detail kept {f['edges_kept']:.1%}",
+                         f"Detail kept {f['detail_kept']:.1%}",
                          f"Contrast {change_text(f['contrast_kept'] - 1)}",
                          f"Color error \u0394E {f['mean_delta_e']:.2f}, worst 5%: {f['p95_delta_e']:.2f}+"]
     assert [bool(pill.toolTip()) for pill in bar.pills] == [True, False] + [True] * 3

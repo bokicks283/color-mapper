@@ -14,6 +14,7 @@ from color_mapper.ui import main_window
 from color_mapper.ui.color_tools import ColorPicker
 from color_mapper.ui.dialogs import ExportDialog
 from color_mapper.ui.render import DIM
+from color_mapper.core import read_project
 from conftest import TWELVE, make_stripes
 from test_ui_selection import click_pixel, open_window, stripe, wait_idle
 
@@ -227,19 +228,22 @@ def test_save_and_load_project(win, tmp_path, monkeypatch, qtbot):
     win.project.set_output_color(0, (9, 8, 7))
     assert win.is_unsaved()
     assert win.save_project()
-    saved = tmp_path / "mine.cmproj.json"
+    saved = tmp_path / "mine.cmap"
     assert saved.exists() and not win.is_unsaved()
     labels = win.project.labels.copy()
     win.auto_assign()
     wait_idle(qtbot, win)
     assert win.is_unsaved()
-    win.load_project(saved)
+    win.load_project(saved)                               # its channels, as one edit
     assert np.array_equal(win.project.labels, labels) and win.project.output_rgb(0) == (9, 8, 7)
-    assert not win.is_unsaved()
+    assert not win.is_unsaved()                           # (it's the saved state again)
+    win.undo()
+    assert win.is_unsaved()
+    win.redo()
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_a, **_k: pytest.fail("asked again"))
     win._merge([0, 1])
     assert win.save_project()                             # Ctrl+S: same file, no question
-    assert len(json.loads(saved.read_text())["groups"]) == win.project.num_groups
+    assert len(read_project(saved)["channels"]) == win.project.num_groups
 
 
 def test_broken_project_file_changes_nothing(win, tmp_path, monkeypatch):

@@ -160,7 +160,7 @@ class ToolBar(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         # -- app
-        self.import_button = ToolButton("import", "Import an image (Ctrl+O)")
+        self.import_button = ToolButton("import", "Open a texture or a project (Ctrl+O)")
         self.export_button = ToolButton("export", "Export (Ctrl+E)")
         self.undo_button = ToolButton("undo", "Undo (Ctrl+Z)")
         self.redo_button = ToolButton("redo", "Redo (Ctrl+Y)")

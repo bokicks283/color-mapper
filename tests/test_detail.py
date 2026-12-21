@@ -83,7 +83,7 @@ def test_touching_colors_stay_apart_kmeans_merges_them():
     old_kmeans_grouping(old)
     g = lambda rgb: old.labels[old.color_index_of(rgb)]
     assert g(GREY_A) == g(GREY_B)       # k-means erases the grain
-    assert proj.fidelity_report()["edges_kept"] > old.fidelity_report()["edges_kept"]
+    assert proj.fidelity_report()["detail_kept"] > old.fidelity_report()["detail_kept"]
 
 
 def test_high_detail_balance_acts_like_color_clustering():
@@ -122,7 +122,7 @@ def test_wood_like_texture_keeps_more_detail_than_kmeans():
     new.auto_group()
     old = ColorMapProject(img, Settings(k=8))
     old_kmeans_grouping(old)
-    assert new.fidelity_report()["edges_kept"] >= old.fidelity_report()["edges_kept"]
+    assert new.fidelity_report()["detail_kept"] >= old.fidelity_report()["detail_kept"]
 
 
 def test_many_colors_use_the_pre_reduce_path():
@@ -145,14 +145,14 @@ def test_fidelity_perfect_for_exact_corners():
     proj.auto_group()
     f = proj.fidelity_report()
     assert f["mean_delta_e"] == 0 and f["p95_delta_e"] == 0
-    assert f["edges_kept"] == 1.0 and f["contrast_kept"] == 1.0
+    assert f["detail_kept"] == 1.0 and f["contrast_kept"] == 1.0
 
 
 def test_fidelity_single_group_loses_all_edges():
     proj = ColorMapProject(make_stripes([(0, 0, 0), (255, 255, 255)]), Settings(k=1))
     proj.auto_group()
     f = proj.fidelity_report()
-    assert f["edges_kept"] == 0.0 and f["contrast_kept"] == 0.0
+    assert f["detail_kept"] == 0.0 and f["contrast_kept"] == 0.0
     assert f["mean_delta_e"] > 10
 
 

@@ -13,7 +13,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import QApplication
 
@@ -57,11 +57,13 @@ def make_app(argv: list[str] | None = None) -> QApplication:
 
 
 def main(image: str | None = None) -> int:
-    """Open the editor (optionally with an image) and run until it's closed."""
+    """Open the editor (optionally with a texture or a .cmap project) and run
+    until it's closed."""
     app = make_app()
     from .main_window import MainWindow   # after the app exists (fonts loaded)
     window = MainWindow()
     window.show()
     if image:
         window.open_image(image)
+    QTimer.singleShot(800, window.check_file_type)      # once the window is up
     return app.exec()

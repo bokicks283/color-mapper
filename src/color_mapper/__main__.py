@@ -1,8 +1,10 @@
 """__main__.py - what runs for ``python -m color_mapper`` and for the .exe.
 
-Rule: **no arguments -> open the editor window; any arguments -> run the CLI.**
-So teammates can double-click ColorMapper.exe for the editor, or type
-``ColorMapper.exe texture.png -o out`` in a terminal for batch work.
+Rule: **no arguments, or a single .cmap project -> open the editor window;
+anything else -> run the CLI.** So people can double-click ColorMapper.exe
+or a project file for the editor, or type ``ColorMapper.exe texture.png -o out``
+in a terminal for batch work. (Double-clicking a .cmap makes Windows start
+``ColorMapper.exe "C:\\...\\crate.cmap"``, see ui/file_types.py.)
 
 One exe, no console window (Windows)
 ------------------------------------
@@ -106,13 +108,20 @@ def _attach_parent_console() -> None:
         pass                    # output is a nicety; never fail because of it
 
 
+def opens_editor(args: list[str]) -> bool:
+    """Does this command line mean "open the editor"?"""
+    from .core import PROJECT_SUFFIX
+    return not args or (len(args) == 1 and args[0].lower().endswith(PROJECT_SUFFIX))
+
+
 def main() -> int:
-    if len(sys.argv) > 1:
+    args = sys.argv[1:]
+    if not opens_editor(args):
         _attach_parent_console()
         from .cli import main as cli_main
         return cli_main()
     from .ui.app import main as gui_main      # the Qt editor
-    return gui_main()
+    return gui_main(args[0] if args else None)
 
 
 if __name__ == "__main__":

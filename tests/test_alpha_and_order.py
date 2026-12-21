@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 from color_mapper import cli, palette
-from color_mapper.core import ColorMapProject, Settings
+from color_mapper.core import read_project, ColorMapProject, Settings
 from conftest import TWELVE, make_stripes
 
 
@@ -55,18 +55,20 @@ def test_alpha_edits_survive_a_visit_to_another_mode():
 
 
 @pytest.mark.parametrize("mode, flag", [("ignore", True), ("data", False), ("transparency", False)])
-def test_files_keep_the_old_setting_too(tmp_path, mode, flag):
+def test_projects_of_0_2_still_load(tmp_path, mode, flag):
     p = project(ramp(), alpha_mode=mode)
-    saved = p.save_project(tmp_path / "p.cmproj.json") or tmp_path / "p.cmproj.json"
-    data = json.loads((tmp_path / "p.cmproj.json").read_text(encoding="utf-8"))
-    assert data["settings"]["ignore_alpha"] is flag and data["settings"]["alpha_mode"] == mode
+    p.save_project(tmp_path / "p.cmap")
+    data = read_project(tmp_path / "p.cmap")
+    assert data["settings"]["alpha_mode"] == mode and "ignore_alpha" not in data["settings"]
     del data["settings"]["alpha_mode"]                    # as version 0.2.0 wrote it
+    data["settings"]["ignore_alpha"] = flag
+    data["groups"] = data.pop("channels")
     for g in data["groups"]:
         del g["output_alpha"], g["position"]
     (tmp_path / "old.json").write_text(json.dumps(data), encoding="utf-8")
     q = project(ramp())
     q.apply_project(tmp_path / "old.json")
-    assert q.settings.alpha_mode == ("ignore" if flag else "transparency"), saved
+    assert q.settings.alpha_mode == ("ignore" if flag else "transparency")
     assert q.output_alpha == [255] * q.num_groups and q.order == list(range(q.num_groups))
 
 
