@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from colormask_mapper import cli, palette
-from colormask_mapper.core import ColorMaskProject, Settings
+from color_mapper import cli, palette
+from color_mapper.core import ColorMapProject, Settings
 from conftest import TWELVE, make_stripes
 
 
@@ -18,8 +18,8 @@ def ramp() -> Image.Image:
     return make_stripes(TWELVE, height=32, alpha=alpha)
 
 
-def project(image=None, **settings) -> ColorMaskProject:
-    p = ColorMaskProject(image or make_stripes(TWELVE), Settings(**settings))
+def project(image=None, **settings) -> ColorMapProject:
+    p = ColorMapProject(image or make_stripes(TWELVE), Settings(**settings))
     p.auto_group()
     return p
 
@@ -176,7 +176,7 @@ def test_order_follows_edits(tmp_path):
 
 def test_export_with_own_names(tmp_path):
     make_stripes(TWELVE).save(tmp_path / "crate.png")
-    p = ColorMaskProject.from_file(tmp_path / "crate.png", Settings())
+    p = ColorMapProject.from_file(tmp_path / "crate.png", Settings())
     p.auto_group()
     paths = p.export(tmp_path, names={"mask": "T_Crate_ID"}, save_project=False)
     assert {f.name for f in paths.values()} == {"T_Crate_ID.png", "crate_colors.txt", "crate_colors.json"}
@@ -191,7 +191,7 @@ def test_export_with_own_names(tmp_path):
 ])
 def test_bad_export_names_write_nothing(tmp_path, names, problem):
     make_stripes(TWELVE).save(tmp_path / "crate.png")
-    p = ColorMaskProject.from_file(tmp_path / "crate.png", Settings())
+    p = ColorMapProject.from_file(tmp_path / "crate.png", Settings())
     p.auto_group()
     with pytest.raises(ValueError, match=problem):
         p.export(tmp_path, names=names, save_reconstruction=True)

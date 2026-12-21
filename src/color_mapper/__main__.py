@@ -1,8 +1,8 @@
-"""__main__.py - what runs for ``python -m colormask_mapper`` and for the .exe.
+"""__main__.py - what runs for ``python -m color_mapper`` and for the .exe.
 
 Rule: **no arguments -> open the editor window; any arguments -> run the CLI.**
-So teammates can double-click ColorMaskMapper.exe for the editor, or type
-``ColorMaskMapper.exe texture.png -o out`` in a terminal for batch work.
+So teammates can double-click ColorMapper.exe for the editor, or type
+``ColorMapper.exe texture.png -o out`` in a terminal for batch work.
 
 One exe, no console window (Windows)
 ------------------------------------
@@ -24,7 +24,7 @@ prints then appear in that terminal as before.
 
 One quirk of GUI programs: PowerShell and cmd don't wait for them, so the
 prompt can come back before the output has finished printing. To make the
-terminal wait, pipe the output (``ColorMaskMapper.exe tex.png | Out-Host``),
+terminal wait, pipe the output (``ColorMapper.exe tex.png | Out-Host``),
 or use ``Start-Process -Wait``.
 """
 

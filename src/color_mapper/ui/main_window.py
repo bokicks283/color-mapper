@@ -13,7 +13,7 @@ Layout, top to bottom (following the Figma design)::
 The ``<>`` is a splitter: dragging it resizes the sidebar.
 
 The window holds no copy of the image data. Every action calls a method of
-the open :class:`~colormask_mapper.core.ColorMaskProject` and then
+the open :class:`~color_mapper.core.ColorMapProject` and then
 :meth:`MainWindow.refresh` redraws from the project, the same rule the old
 tkinter editor followed: there's never a second copy that could get out of
 sync. (In the code a channel is still called a "group": that's the name the
@@ -49,7 +49,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QMainWind
                                QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, palette, updater
-from ..core import MAX_GROUPS, PROJECT_SUFFIX, AlphaEdit, ColorMaskProject, Settings, Snapshot
+from ..core import MAX_GROUPS, PROJECT_SUFFIX, AlphaEdit, ColorMapProject, Settings, Snapshot
 from . import theme
 from . import widgets as W
 from .channel_panel import ChannelPanel, badge_icon, move_menu, swatch_info
@@ -106,7 +106,7 @@ class MainWindow(QMainWindow):
     def __init__(self, prefs: Prefs | None = None, check_updates: bool = True):
         super().__init__()
         self.prefs = prefs or Prefs()
-        self.project: ColorMaskProject | None = None
+        self.project: ColorMapProject | None = None
         self.selection = Selection()
         # The last Select similar click: the selection before it, the color
         # clicked, and whether Shift was held. Moving the slider redoes it.
@@ -443,7 +443,7 @@ class MainWindow(QMainWindow):
         else:
             self.status.show_pills(self._status_pills(self.project))
 
-    def _status_pills(self, p: ColorMaskProject) -> list[tuple[str, str]]:
+    def _status_pills(self, p: ColorMapProject) -> list[tuple[str, str]]:
         """The (text, tooltip) of each pill: about the selected color if it's
         just one, else about the image and the result."""
         if len(self.selection.colors) == 1 and not self.selection.channels:
@@ -507,7 +507,7 @@ class MainWindow(QMainWindow):
             return copy.fidelity_report()
         self.stats.run(work, lambda report: self._fidelity_done(p, copy, report), lambda _exc: None)
 
-    def _fidelity_done(self, p: ColorMaskProject, copy: ColorMaskProject,
+    def _fidelity_done(self, p: ColorMapProject, copy: ColorMapProject,
                        report: dict[str, float]) -> None:
         if p is self.project and np.array_equal(p.labels, copy.labels) and \
                 p.counted_mask is copy.counted_mask:
@@ -617,7 +617,7 @@ class MainWindow(QMainWindow):
         self.renders.run(lambda: render_views(inp), lambda result: self._show_render(p, result),
                          self._job_failed("Drawing the image"), "Drawing...")
 
-    def _show_render(self, p: ColorMaskProject, result: dict[str, QImage]) -> None:
+    def _show_render(self, p: ColorMapProject, result: dict[str, QImage]) -> None:
         if p is self.project:                    # (not if another image was opened meanwhile)
             for name, image in result.items():
                 pane = self.viewport.panes[name]
@@ -710,12 +710,12 @@ class MainWindow(QMainWindow):
                                 alpha_mode=s.alpha_mode, detail_balance=s.detail_balance,
                                 image_format=s.image_format)
 
-        def work() -> ColorMaskProject:
-            project = ColorMaskProject.from_file(path, settings)
+        def work() -> ColorMapProject:
+            project = ColorMapProject.from_file(path, settings)
             project.auto_group()
             return project
 
-        def done(project: ColorMaskProject) -> None:
+        def done(project: ColorMapProject) -> None:
             self.project = project
             self.selection.clear()
             self._similar = None
@@ -777,7 +777,7 @@ class MainWindow(QMainWindow):
         dlg.deleteLater()
 
     def export(self, options: dict) -> None:
-        """Write the files in the background (see ``ColorMaskProject.export``)."""
+        """Write the files in the background (see ``ColorMapProject.export``)."""
         if (p := self.project) is not None:
             self.jobs.run(lambda: p.export(**options),
                           lambda paths: self.set_status(
@@ -971,7 +971,7 @@ class MainWindow(QMainWindow):
 
     def _change_alpha(self, **options) -> None:
         """Cutoff or alpha mode: one undo step, unless nothing changes.
-        (``options``: see ``ColorMaskProject.set_alpha_options``.)"""
+        (``options``: see ``ColorMapProject.set_alpha_options``.)"""
         p = self.project
         if p is None:
             return

@@ -8,21 +8,21 @@ Where things are in the code, how they work together, and where to add something
         texture file
              |
              v
-   core.ColorMaskProject  <---- edits ----  ui/  (the editor)
+   core.ColorMapProject  <---- edits ----  ui/  (the editor)
    pixels, colors, channels                 cli.py  (the command line)
              |
              v
    mask, reconstruction, .txt, .json, .cmproj.json
 ```
 
-- **`ColorMaskProject`** in `core.py` is the heart. It holds one texture and its channels, and does all the work: sorting, editing, rendering, exporting. It knows nothing about windows.
+- **`ColorMapProject`** in `core.py` is the heart. It holds one texture and its channels, and does all the work: sorting, editing, rendering, exporting. It knows nothing about windows.
 - **The editor and the command line** only call its methods. Anything the editor can do to a project can also be done from a script or a test.
 
 **Words:** the app says *channel*, the code says *group*. They're the same thing. A *slot* is one of the 8 mask colors: R, G, B, C, M, Y, W, K.
 
 ## Modules
 
-`src/colormask_mapper/`
+`src/color_mapper/`
 
 | File | Job |
 |---|---|
@@ -33,7 +33,7 @@ Where things are in the code, how they work together, and where to add something
 | `__main__.py` | start of the exe: no arguments opens the editor, otherwise the command line |
 | `__init__.py` | the version number and app name |
 
-`src/colormask_mapper/ui/`
+`src/color_mapper/ui/`
 
 | File | Job |
 |---|---|
@@ -106,7 +106,7 @@ Slow work would freeze the window, so it runs on other threads. The main window 
 ## Where to add things
 
 **A new edit**
-1. Add a method to `ColorMaskProject`, and tests for it in `test_editing.py`.
+1. Add a method to `ColorMapProject`, and tests for it in `test_editing.py`.
 2. In `main_window.py`, call it through `_change(...)`, from a button, menu or signal.
 
 **A new setting that's saved with the project**

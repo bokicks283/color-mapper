@@ -34,7 +34,7 @@ Both images have the size of the original. The mask contains only the 8 exact ma
 ## `_colors.txt`
 
 ```
-ColorMask Mapper 0.3.0  -  source: crate.png  (512x512)
+Color Mapper 0.3.0  -  source: crate.png  (512x512)
 Mask: crate_mask.png
 Paste each hex into the matching material-instance parameter (color picker > Hex sRGB).
 Fidelity: detail kept 66.5%, contrast 79.1%, color error dE 2.61 (95% under 10.19)
@@ -50,7 +50,7 @@ It lists at most 16 original colors per channel. A color you changed has `(edite
 
 | Field | Content |
 |---|---|
-| `tool`, `version` | `colormask-mapper`, and the version that wrote the file |
+| `tool`, `version` | `color-mapper`, and the version that wrote the file |
 | `source` | file name of the texture |
 | `size` | `[width, height]` |
 | `mask_file` | file name of the mask |
@@ -88,7 +88,7 @@ It lists at most 16 original colors per channel. A color you changed has `(edite
 
 ```json
 {
- "tool": "colormask-mapper",
+ "tool": "color-mapper",
  "version": "0.3.0",
  "source": "C:\\Textures\\crate.png",
  "settings": { "k": 6, "alpha_threshold": 8, "seed": 0 },

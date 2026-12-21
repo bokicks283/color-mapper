@@ -13,10 +13,10 @@ from PySide6.QtGui import QColor, QEnterEvent, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QSlider
 
-from colormask_mapper import palette
-from colormask_mapper.ui import theme
-from colormask_mapper.ui import widgets as W
-from colormask_mapper.ui.preferences import Prefs
+from color_mapper import palette
+from color_mapper.ui import theme
+from color_mapper.ui import widgets as W
+from color_mapper.ui.preferences import Prefs
 from conftest import TWELVE, make_stripes
 
 CTRL, SHIFT = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
@@ -40,7 +40,7 @@ def wait_idle(qtbot, w):
 @pytest.fixture
 def open_image(qtbot, tmp_path):
     def open_(image: Image.Image):
-        from colormask_mapper.ui.main_window import MainWindow
+        from color_mapper.ui.main_window import MainWindow
         w = MainWindow(Prefs(QSettings(str(tmp_path / "p.ini"), QSettings.Format.IniFormat)),
                        check_updates=False)
         qtbot.addWidget(w)
@@ -159,7 +159,7 @@ def test_every_channel_menu_shows_the_badges(win, monkeypatch):
     card.merge.click()
     QTest.mouseClick(card.badge, Qt.MouseButton.LeftButton)
     assert len(menus) == 5
-    from colormask_mapper.ui.channel_panel import BADGE
+    from color_mapper.ui.channel_panel import BADGE
     for entries in menus:
         assert len(entries) >= p.num_groups - 1
         for text, icon in entries:

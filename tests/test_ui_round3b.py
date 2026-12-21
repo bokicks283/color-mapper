@@ -10,14 +10,14 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QAbstractButton, QAbstractSlider, QApplication, QLineEdit, QScrollBar,
                                QWidget)
 
-from colormask_mapper import palette
-from colormask_mapper.ui import dialogs
-from colormask_mapper.ui import widgets as W
-from colormask_mapper.ui.color_list import ALL, ALL_TEXT, find_hex
-from colormask_mapper.ui.color_tools import ColorPicker
-from colormask_mapper.ui.dialogs import ExportDialog
-from colormask_mapper.ui.preferences import PreferencesDialog
-from colormask_mapper.ui.titlebar import HTCAPTION, HTCLIENT
+from color_mapper import palette
+from color_mapper.ui import dialogs
+from color_mapper.ui import widgets as W
+from color_mapper.ui.color_list import ALL, ALL_TEXT, find_hex
+from color_mapper.ui.color_tools import ColorPicker
+from color_mapper.ui.dialogs import ExportDialog
+from color_mapper.ui.preferences import PreferencesDialog
+from color_mapper.ui.titlebar import HTCAPTION, HTCLIENT
 from conftest import TWELVE, make_stripes
 from test_ui_round3 import (NONE, SHIFT, open_image, pixels, show_views, shown, wait_idle,  # noqa: F401
                             win)

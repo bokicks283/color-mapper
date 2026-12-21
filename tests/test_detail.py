@@ -11,8 +11,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from colormask_mapper import palette
-from colormask_mapper.core import (ColorMaskProject, Settings, assign_slots,
+from color_mapper import palette
+from color_mapper.core import (ColorMapProject, Settings, assign_slots,
                                    touch_aware_merge, weighted_kmeans)
 from conftest import make_stripes
 
@@ -41,7 +41,7 @@ def grain_vs_blocks_image() -> Image.Image:
     return rgba(np.concatenate([blue_a, grain, blue_b], axis=1))
 
 
-def old_kmeans_grouping(proj: ColorMaskProject) -> None:
+def old_kmeans_grouping(proj: ColorMapProject) -> None:
     """Group the way version 0.1 did (plain weighted k-means), for comparison."""
     proj.labels = weighted_kmeans(proj.colors_lab, proj.counts, proj.settings.k,
                                   seed=proj.settings.seed)
@@ -53,7 +53,7 @@ def old_kmeans_grouping(proj: ColorMaskProject) -> None:
 
 def test_touch_pairs_counts_neighbors():
     # Two 2-px stripes, 3 rows: exactly one A|B boundary per row = 3 pairs.
-    proj = ColorMaskProject(make_stripes([(0, 0, 0), (255, 255, 255)], stripe=2, height=3))
+    proj = ColorMapProject(make_stripes([(0, 0, 0), (255, 255, 255)], stripe=2, height=3))
     a, b, count = proj._touch_pairs()
     assert list(a) == [0] and list(b) == [1] and list(count) == [3]
 
@@ -63,7 +63,7 @@ def test_touch_pairs_skip_transparent_pixels():
     img = make_stripes([(0, 0, 0), (255, 255, 255)], stripe=2, height=3)
     arr = np.asarray(img).copy()
     arr[:, 2:, 3] = 0
-    proj = ColorMaskProject(Image.fromarray(arr, "RGBA"))
+    proj = ColorMapProject(Image.fromarray(arr, "RGBA"))
     assert len(proj._touch_pairs()[2]) == 0
     # Changing the alpha policy rebuilds them.
     proj.set_alpha_options(mode="ignore")
@@ -73,13 +73,13 @@ def test_touch_pairs_skip_transparent_pixels():
 # -- the merge itself --------------------------------------------------------
 
 def test_touching_colors_stay_apart_kmeans_merges_them():
-    proj = ColorMaskProject(grain_vs_blocks_image(), Settings(k=3))
+    proj = ColorMapProject(grain_vs_blocks_image(), Settings(k=3))
     proj.auto_group()
     g = lambda rgb: proj.labels[proj.color_index_of(rgb)]
     assert g(GREY_A) != g(GREY_B)       # the grain survives...
     assert g(BLUE_A) == g(BLUE_B)       # ...the never-touching blues share a slot
 
-    old = ColorMaskProject(grain_vs_blocks_image(), Settings(k=3))
+    old = ColorMapProject(grain_vs_blocks_image(), Settings(k=3))
     old_kmeans_grouping(old)
     g = lambda rgb: old.labels[old.color_index_of(rgb)]
     assert g(GREY_A) == g(GREY_B)       # k-means erases the grain
@@ -88,7 +88,7 @@ def test_touching_colors_stay_apart_kmeans_merges_them():
 
 def test_high_detail_balance_acts_like_color_clustering():
     # With a huge accuracy weight, similarity wins again: the greys merge.
-    proj = ColorMaskProject(grain_vs_blocks_image(), Settings(k=3, detail_balance=1000))
+    proj = ColorMapProject(grain_vs_blocks_image(), Settings(k=3, detail_balance=1000))
     proj.auto_group()
     assert proj.labels[proj.color_index_of(GREY_A)] == proj.labels[proj.color_index_of(GREY_B)]
 
@@ -118,9 +118,9 @@ def test_wood_like_texture_keeps_more_detail_than_kmeans():
         arr[:, p * 12:(p + 1) * 12] = plank
     img = rgba(arr)
 
-    new = ColorMaskProject(img, Settings(k=8))
+    new = ColorMapProject(img, Settings(k=8))
     new.auto_group()
-    old = ColorMaskProject(img, Settings(k=8))
+    old = ColorMapProject(img, Settings(k=8))
     old_kmeans_grouping(old)
     assert new.fidelity_report()["edges_kept"] >= old.fidelity_report()["edges_kept"]
 
@@ -129,7 +129,7 @@ def test_many_colors_use_the_pre_reduce_path():
     # 4096 distinct colors (> PRE_REDUCE_COLORS): still a valid 8-slot mask.
     rng = np.random.default_rng(0)
     img = rgba(rng.integers(0, 256, (64, 64, 3), dtype=np.uint8))
-    proj = ColorMaskProject(img, Settings(k=8))
+    proj = ColorMapProject(img, Settings(k=8))
     assert len(proj.colors) > 256
     proj.auto_group()
     assert proj.num_groups == 8
@@ -141,7 +141,7 @@ def test_many_colors_use_the_pre_reduce_path():
 # -- fidelity report ---------------------------------------------------------
 
 def test_fidelity_perfect_for_exact_corners():
-    proj = ColorMaskProject(make_stripes(list(palette.SLOT_RGB.values())))
+    proj = ColorMapProject(make_stripes(list(palette.SLOT_RGB.values())))
     proj.auto_group()
     f = proj.fidelity_report()
     assert f["mean_delta_e"] == 0 and f["p95_delta_e"] == 0
@@ -149,7 +149,7 @@ def test_fidelity_perfect_for_exact_corners():
 
 
 def test_fidelity_single_group_loses_all_edges():
-    proj = ColorMaskProject(make_stripes([(0, 0, 0), (255, 255, 255)]), Settings(k=1))
+    proj = ColorMapProject(make_stripes([(0, 0, 0), (255, 255, 255)]), Settings(k=1))
     proj.auto_group()
     f = proj.fidelity_report()
     assert f["edges_kept"] == 0.0 and f["contrast_kept"] == 0.0
@@ -158,7 +158,7 @@ def test_fidelity_single_group_loses_all_edges():
 
 def test_fidelity_needs_groups():
     with pytest.raises(ValueError):
-        ColorMaskProject(make_stripes([(1, 2, 3)])).fidelity_report()
+        ColorMapProject(make_stripes([(1, 2, 3)])).fidelity_report()
 
 
 # -- settings / projects -----------------------------------------------------
@@ -171,14 +171,14 @@ def test_detail_balance_validation():
 def test_project_without_detail_balance_still_loads(tmp_path):
     # Projects saved by 0.1.x have no detail_balance: it defaults to 1.0,
     # and the saved groups are applied exactly as stored.
-    proj = ColorMaskProject(make_stripes([(0, 0, 0), (255, 255, 255), (250, 0, 0)]))
+    proj = ColorMapProject(make_stripes([(0, 0, 0), (255, 255, 255), (250, 0, 0)]))
     proj.auto_group()
     data = proj.project_dict()
     del data["settings"]["detail_balance"]
     path = tmp_path / "old.cmproj.json"
     path.write_text(json.dumps(data))
 
-    again = ColorMaskProject(make_stripes([(0, 0, 0), (255, 255, 255), (250, 0, 0)]))
+    again = ColorMapProject(make_stripes([(0, 0, 0), (255, 255, 255), (250, 0, 0)]))
     again.apply_project(path)
     assert again.settings.detail_balance == 1.0
     assert np.array_equal(np.asarray(again.render_mask()), np.asarray(proj.render_mask()))
@@ -186,7 +186,7 @@ def test_project_without_detail_balance_still_loads(tmp_path):
 
 def test_sampled_clustering_is_as_good_as_the_full_one(monkeypatch):
     """With very many colors k-means only sees a sample; the result must stay close."""
-    from colormask_mapper import core
+    from color_mapper import core
     rng = np.random.default_rng(3)
     points, weights = rng.random((6000, 3)) * 100, rng.integers(1, 50, 6000).astype(float)
 

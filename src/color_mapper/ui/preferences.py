@@ -2,8 +2,9 @@
 
 Preferences are stored with ``QSettings``, Qt's cross-platform settings
 store. On Windows it writes to the registry under
-``HKEY_CURRENT_USER\\Software\\ColorMaskMapper``, so they survive updates
-and don't need a file next to the exe. Tests pass their own ``QSettings``
+``HKEY_CURRENT_USER\\Software\\ColorMapper``, so they survive updates
+and don't need a file next to the exe. Before 1.0 the app was called
+ColorMask Mapper: its preferences are copied over once (:func:`take_over_old`). Tests pass their own ``QSettings``
 pointing at a temporary .ini file, so they never touch the real registry.
 """
 
@@ -20,11 +21,26 @@ from .dialogs import AppDialog, form_grid
 from .theme import THEMES, Metrics, Palette
 from .widgets import PillSelect, Stepper
 
-ORG = APP = "ColorMaskMapper"
+ORG = APP = "ColorMapper"
+OLD_NAME = "ColorMaskMapper"                     # the app's name before 1.0
+
+
+def take_over_old(new: QSettings, old: QSettings) -> bool:
+    """Copy the preferences of ColorMask Mapper, if there are none of our
+    own yet. Returns whether anything was copied. The old ones stay, so
+    0.x copies keep theirs."""
+    if new.allKeys() or not old.allKeys():
+        return False
+    for key in old.allKeys():
+        new.setValue(key, old.value(key))
+    new.sync()
+    return True
 
 
 def default_settings() -> QSettings:
-    return QSettings(ORG, APP)
+    store = QSettings(ORG, APP)
+    take_over_old(store, QSettings(OLD_NAME, OLD_NAME))
+    return store
 
 
 class Prefs:

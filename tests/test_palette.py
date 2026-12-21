@@ -7,7 +7,7 @@ pytest finds any function whose name starts with ``test_`` in files named
 import numpy as np
 import pytest
 
-from colormask_mapper import palette
+from color_mapper import palette
 
 
 def test_eight_unique_corner_slots():

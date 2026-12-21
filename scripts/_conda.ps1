@@ -7,7 +7,7 @@
     defined here become available to the calling script.)
 #>
 
-$EnvName = "colormask"
+$EnvName = "color-mapper"
 
 function Find-Conda {
     <#
@@ -35,7 +35,7 @@ function Find-Conda {
 
 function Get-EnvPython {
     <#
-        Return the python.exe of the "colormask" env, or $null if the env
+        Return the python.exe of the "color-mapper" env, or $null if the env
         doesn't exist. We call that python directly (instead of `conda run`),
         which is faster and handles arguments with spaces/newlines reliably.
     #>

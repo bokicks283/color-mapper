@@ -3,26 +3,26 @@
 Run the exe with arguments and it works without opening the editor:
 
 ```
-ColorMaskMapper.exe crate.png -o out
+ColorMapper.exe crate.png -o out
 ```
 
 That sorts the colors, writes the files to `out`, and prints a summary of the channels: mask color, hex code, coverage, number of original colors, and how faithful the result is.
 
-If you installed the Python package instead (see the [build guide](BUILD.md)), the command is `colormask-mapper`.
+If you installed the Python package instead (see the [build guide](BUILD.md)), the command is `color-mapper`.
 
 ## Examples
 
 | Command | Does |
 |---|---|
-| `ColorMaskMapper.exe crate.png` | writes the files next to the image |
-| `ColorMaskMapper.exe crate.png -o out -k 6` | 6 channels, into the folder `out` |
-| `ColorMaskMapper.exe textures -o out` | every image in a folder |
-| `ColorMaskMapper.exe textures --mapping crate.cmproj.json` | the same channels for every image |
-| `ColorMaskMapper.exe sign.png --alpha-threshold 128` | alpha below 128 counts as transparent |
-| `ColorMaskMapper.exe sign.png --ignore-alpha` | a fully opaque mask |
-| `ColorMaskMapper.exe rock.png --alpha-data` | the alpha isn't transparency: copy it to the mask unchanged |
-| `ColorMaskMapper.exe planks.png --detail-balance 0.5` | keeps more detail |
-| `ColorMaskMapper.exe crate.png --format tga --reconstruction` | TGA, plus a picture of the final look |
+| `ColorMapper.exe crate.png` | writes the files next to the image |
+| `ColorMapper.exe crate.png -o out -k 6` | 6 channels, into the folder `out` |
+| `ColorMapper.exe textures -o out` | every image in a folder |
+| `ColorMapper.exe textures --mapping crate.cmproj.json` | the same channels for every image |
+| `ColorMapper.exe sign.png --alpha-threshold 128` | alpha below 128 counts as transparent |
+| `ColorMapper.exe sign.png --ignore-alpha` | a fully opaque mask |
+| `ColorMapper.exe rock.png --alpha-data` | the alpha isn't transparency: copy it to the mask unchanged |
+| `ColorMapper.exe planks.png --detail-balance 0.5` | keeps more detail |
+| `ColorMapper.exe crate.png --format tga --reconstruction` | TGA, plus a picture of the final look |
 
 ## Options
 
@@ -78,11 +78,11 @@ The exe is a windowed program, so PowerShell and cmd don't wait for it, and its 
 
 ```powershell
 # waits and shows the output
-.\ColorMaskMapper.exe crate.png -o out | Out-Host
+.\ColorMapper.exe crate.png -o out | Out-Host
 
 # waits and gives the exit code
-$p = Start-Process .\ColorMaskMapper.exe -ArgumentList "crate.png -o out" -Wait -PassThru
+$p = Start-Process .\ColorMapper.exe -ArgumentList "crate.png -o out" -Wait -PassThru
 $p.ExitCode
 ```
 
-`colormask-mapper` from the Python package is a normal console program and doesn't need this.
+`color-mapper` from the Python package is a normal console program and doesn't need this.

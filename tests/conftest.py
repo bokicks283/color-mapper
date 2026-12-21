@@ -47,12 +47,12 @@ def twelve_color_image():
 def dont_ask_to_save(monkeypatch):
     """Windows with unsaved edits ask before they close. Nobody is there to
     answer during a test, so answer "Don't save" for them."""
-    monkeypatch.setattr("colormask_mapper.ui.main_window.choose", lambda *_args: "Don't save")
+    monkeypatch.setattr("color_mapper.ui.main_window.choose", lambda *_args: "Don't save")
 
 
 @pytest.fixture(scope="session")
 def qapp():
     """Replace pytest-qt's plain QApplication with ours, so every UI test runs
     with the bundled fonts and style and measures text like the real app."""
-    from colormask_mapper.ui.app import make_app
+    from color_mapper.ui.app import make_app
     return make_app()

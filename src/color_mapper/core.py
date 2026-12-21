@@ -3,7 +3,7 @@
 How this fits in
 ----------------
 ``cli.py`` and the ``ui`` package are thin front-ends. Both create a
-:class:`ColorMaskProject`, call its methods, and save the results. Nothing in
+:class:`ColorMapProject`, call its methods, and save the results. Nothing in
 this file knows about terminals or windows, which makes it easy to test.
 
 The pipeline
@@ -705,12 +705,12 @@ class Snapshot:
     settings: Settings
 
 
-class ColorMaskProject:
+class ColorMapProject:
     """An image, its unique-color analysis, and the editable color->slot mapping.
 
     Typical use::
 
-        proj = ColorMaskProject.from_file("crate.png", Settings(k=6))
+        proj = ColorMapProject.from_file("crate.png", Settings(k=6))
         proj.auto_group()                 # suggest groups + slots
         proj.merge_groups(4, 2)           # optional manual edits
         proj.export("out/")               # write mask + colors
@@ -756,11 +756,11 @@ class ColorMaskProject:
         self._update_counts()
 
     @classmethod
-    def from_file(cls, path: str | Path, settings: Settings | None = None) -> "ColorMaskProject":
+    def from_file(cls, path: str | Path, settings: Settings | None = None) -> "ColorMapProject":
         """Open an image file (PNG, TGA, JPG, BMP...) and build a project.
 
         ``@classmethod`` means it's called on the class itself
-        (``ColorMaskProject.from_file(...)``) and receives the class as
+        (``ColorMapProject.from_file(...)``) and receives the class as
         ``cls``, a common pattern for "alternative constructors".
         """
         # Pillow refuses images above ~179 megapixels (and warns above ~89)
@@ -1217,7 +1217,7 @@ class ColorMaskProject:
         (Small image, or the list of touching colors is already there.)"""
         return self._pairs_cache is not None or self.width * self.height <= 500_000
 
-    def detached(self) -> "ColorMaskProject":
+    def detached(self) -> "ColorMapProject":
         """A light copy for a background job to read while the user keeps
         editing this one. The big pixel arrays are shared (nothing ever
         changes them); what edits change is copied."""
@@ -1225,7 +1225,7 @@ class ColorMaskProject:
         other.restore(self.snapshot())
         return other
 
-    def adopt_caches(self, other: "ColorMaskProject") -> None:
+    def adopt_caches(self, other: "ColorMapProject") -> None:
         """Take over what a :meth:`detached` copy worked out about the pixels,
         unless the alpha settings changed meanwhile."""
         if other.counted_mask is self.counted_mask:
@@ -1617,7 +1617,7 @@ class ColorMaskProject:
                 })
             slots.append(entry)
         return {
-            "tool": "colormask-mapper",
+            "tool": "color-mapper",
             "version": __version__,
             "source": self.source_path.name if self.source_path else None,
             "size": [self.width, self.height],
@@ -1631,7 +1631,7 @@ class ColorMaskProject:
         """A human-friendly version of :meth:`colors_report` for a .txt file."""
         rep = self.colors_report(mask_file)
         lines = [
-            f"ColorMask Mapper {rep['version']}  -  source: {rep['source']}  ({rep['size'][0]}x{rep['size'][1]})",
+            f"Color Mapper {rep['version']}  -  source: {rep['source']}  ({rep['size'][0]}x{rep['size'][1]})",
         ]
         if mask_file:
             lines.append(f"Mask: {mask_file}")
@@ -1766,7 +1766,7 @@ class ColorMaskProject:
     def project_dict(self) -> dict:
         """The editable mapping as plain JSON-friendly data."""
         return {
-            "tool": "colormask-mapper",
+            "tool": "color-mapper",
             "version": __version__,
             "source": str(self.source_path) if self.source_path else None,
             "settings": self.settings.to_dict(),

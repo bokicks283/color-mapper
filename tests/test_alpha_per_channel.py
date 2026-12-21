@@ -4,9 +4,9 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from colormask_mapper import palette
-from colormask_mapper.core import NO_ALPHA_EDIT, AlphaEdit, ColorMaskProject
-from colormask_mapper.ui.render import render_input, render_views
+from color_mapper import palette
+from color_mapper.core import NO_ALPHA_EDIT, AlphaEdit, ColorMapProject
+from color_mapper.ui.render import render_input, render_views
 from conftest import TWELVE, make_stripes
 from test_ui_round3 import NONE, SHIFT, open_image, wait_idle  # noqa: F401
 
@@ -18,7 +18,7 @@ def fading() -> Image.Image:
 
 @pytest.fixture
 def proj():
-    p = ColorMaskProject(fading())
+    p = ColorMapProject(fading())
     p.auto_group()
     return p
 
@@ -27,11 +27,11 @@ def alpha(image: Image.Image) -> np.ndarray:
     return np.asarray(image)[..., 3].astype(int)
 
 
-def group_map(p: ColorMaskProject) -> np.ndarray:
+def group_map(p: ColorMapProject) -> np.ndarray:
     return p.labels[p.inverse].reshape(p.height, p.width)
 
 
-def check_counts(p: ColorMaskProject) -> None:
+def check_counts(p: ColorMapProject) -> None:
     """The counts are what a fresh look at every pixel gives."""
     table = np.stack([e.table() for e in p.alpha_edits])
     counted = table[group_map(p), p.rgba[..., 3]] >= p.settings.alpha_threshold
@@ -60,7 +60,7 @@ def test_editing_one_channel_changes_only_its_pixels(proj):
 
 
 def test_all_channels_is_the_same_as_each_channel(proj):
-    other = ColorMaskProject(fading())
+    other = ColorMapProject(fading())
     other.auto_group()
     proj.set_alpha_edit(strength=70, contrast=30, invert=True)
     other.set_alpha_edit([0], strength=70, contrast=30, invert=True)
@@ -141,8 +141,8 @@ def test_auto_assign_keeps_only_shared_edits(proj):
 
 def test_pixels_are_only_counted_again_when_needed(proj, monkeypatch):
     rounds = []
-    original = ColorMaskProject._update_counts
-    monkeypatch.setattr(ColorMaskProject, "_update_counts",
+    original = ColorMapProject._update_counts
+    monkeypatch.setattr(ColorMapProject, "_update_counts",
                         lambda self: (rounds.append(1), original(self))[1])
     proj.set_alpha_edit(strength=50)
     assert len(rounds) == 1
@@ -159,7 +159,7 @@ def test_pixels_are_only_counted_again_when_needed(proj, monkeypatch):
 def test_project_files(proj, tmp_path):
     proj.set_alpha_edit([2], strength=30, contrast=-20, invert=True)
     proj.save_project(tmp_path / "a.cmproj.json")
-    again = ColorMaskProject(fading())
+    again = ColorMapProject(fading())
     again.apply_project(tmp_path / "a.cmproj.json")
     assert again.alpha_edits == proj.alpha_edits
     assert np.array_equal(np.asarray(again.render_mask()), np.asarray(proj.render_mask()))

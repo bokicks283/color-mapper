@@ -12,7 +12,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from conftest import TWELVE, make_stripes
-from colormask_mapper.ui.main_window import change_text
+from color_mapper.ui.main_window import change_text
 from test_ui_round3 import NONE, SHIFT, open_image, wait_idle, win  # noqa: F401
 from test_ui_round3b import half_clear, mouse
 
@@ -201,7 +201,7 @@ def test_dragging_tabs_moves_the_views(win, qtbot):
     drag_tab(win, "Reconstruction", win.tabs.width())     # to the far right, past one that's off
     assert win.tabs.order == ["Original", "Color Map", "Alpha", "Reconstruction"]
     assert not win.undo_stack and not win.is_unsaved()
-    from colormask_mapper.ui.main_window import MainWindow
+    from color_mapper.ui.main_window import MainWindow
     again = MainWindow(win.prefs, check_updates=False)    # "restart"
     qtbot.addWidget(again)
     assert again.tabs.order == win.tabs.order
@@ -227,7 +227,7 @@ def test_tab_drag_line_esc_and_click(win):
 
 
 def test_broken_tab_order_is_repaired(qtbot):
-    from colormask_mapper.ui.toolbar import TabBar
+    from color_mapper.ui.toolbar import TabBar
     bar = TabBar({"A": "a", "B": "b", "C": "c"}, ["C", "nonsense", "C", ""])
     qtbot.addWidget(bar)
     assert bar.order == ["C", "A", "B"]

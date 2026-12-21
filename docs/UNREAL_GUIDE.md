@@ -1,6 +1,6 @@
 # Unreal guide
 
-You need two things from ColorMask Mapper:
+You need two things from Color Mapper:
 
 - **the mask:** `name_mask.png` (or `.tga` / `.tif`)
 - **the color codes:** click **Copy all color codes** in the Export window, or tick **Color list**

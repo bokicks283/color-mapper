@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from colormask_mapper import __version__, cli, updater
+from color_mapper import __version__, cli, updater
 from conftest import TWELVE, make_stripes
 
 
@@ -137,7 +137,7 @@ NEW = b"the new program" * 50_000
 
 @pytest.fixture
 def exe(tmp_path):
-    path = tmp_path / "ColorMaskMapper.exe"
+    path = tmp_path / "ColorMapper.exe"
     path.write_bytes(b"the old program")
     return path
 
@@ -149,7 +149,7 @@ def release(payload=NEW, checksum=None):
     checksum = checksum or hashlib.sha256(payload).hexdigest()
 
     def opener(url):
-        body = payload if url == info.exe_url else f"{checksum}  ColorMaskMapper.exe\n".encode()
+        body = payload if url == info.exe_url else f"{checksum}  ColorMapper.exe\n".encode()
         resp = io.BytesIO(body)
         resp.headers = {"Content-Length": str(len(body))}      # type: ignore[attr-defined]
         return resp
@@ -170,7 +170,7 @@ def test_download_install_clean_up(exe):
     assert seen[-1] == (len(NEW), len(NEW)) and exe.read_bytes() == b"the old program"
     updater.install(new, exe)
     assert exe.read_bytes() == NEW
-    old = exe.with_name("ColorMaskMapper.old.exe")
+    old = exe.with_name("ColorMapper.old.exe")
     assert old.read_bytes() == b"the old program"
     updater.clean_up(exe)
     assert [f.name for f in exe.parent.iterdir()] == [exe.name]
@@ -186,7 +186,7 @@ def test_bad_download_leaves_nothing_behind(exe, checksum, go_on, message):
 
 
 def test_failed_swap_puts_the_old_program_back(exe):
-    new = exe.with_name("ColorMaskMapper.new.exe")
+    new = exe.with_name("ColorMapper.new.exe")
     new.write_bytes(NEW)
 
     def rename(a, b):
@@ -200,7 +200,7 @@ def test_failed_swap_puts_the_old_program_back(exe):
 
 
 def test_undo_install(exe):
-    new = exe.with_name("ColorMaskMapper.new.exe")
+    new = exe.with_name("ColorMapper.new.exe")
     new.write_bytes(NEW)
     updater.install(new, exe)
     updater.undo_install(exe)

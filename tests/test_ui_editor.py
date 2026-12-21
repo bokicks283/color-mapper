@@ -10,9 +10,9 @@ import pytest
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QGuiApplication
 
-from colormask_mapper import palette
-from colormask_mapper.ui.app import make_app
-from colormask_mapper.ui.preferences import Prefs
+from color_mapper import palette
+from color_mapper.ui.app import make_app
+from color_mapper.ui.preferences import Prefs
 from conftest import TWELVE, make_stripes
 
 
@@ -23,7 +23,7 @@ def app():
 
 @pytest.fixture
 def window(qtbot, tmp_path):
-    from colormask_mapper.ui.main_window import MainWindow
+    from color_mapper.ui.main_window import MainWindow
     prefs = Prefs(QSettings(str(tmp_path / "prefs.ini"), QSettings.Format.IniFormat))
     w = MainWindow(prefs, check_updates=False)
     qtbot.addWidget(w)
@@ -52,7 +52,7 @@ def opened(window, qtbot, tmp_path):
 # -------------------------------------------------------------- render ------
 
 def test_render_views_match_the_project(opened):
-    from colormask_mapper.ui.render import render_input, render_views
+    from color_mapper.ui.render import render_input, render_views
     p = opened.project
     out = render_views(render_input(p, ("Original", "Color Map", "Reconstruction")))
     mask = out["Color Map"]
@@ -65,7 +65,7 @@ def test_render_views_match_the_project(opened):
 
 
 def test_ignore_alpha_shows_the_original_opaque(window, qtbot, tmp_path):
-    from colormask_mapper.ui.render import render_input, render_views
+    from color_mapper.ui.render import render_input, render_views
 
     def corner_alpha():
         return render_views(render_input(window.project, ("Original",)))["Original"].pixelColor(0, 0).alpha()
@@ -119,7 +119,7 @@ def test_zoom_is_shared_between_panes(opened, qtbot):
 
 
 def test_wheel_zoom_is_clamped(opened):
-    from colormask_mapper.ui.viewport import MAX_ZOOM
+    from color_mapper.ui.viewport import MAX_ZOOM
     view = opened.viewport.panes["Original"].view
     view.set_zoom(10_000)
     assert view.zoom() == pytest.approx(MAX_ZOOM)
@@ -214,7 +214,7 @@ def test_busy_disables_editing(opened, qtbot):
 
 def test_flow_layout_wraps(qtbot):
     from PySide6.QtWidgets import QPushButton, QWidget
-    from colormask_mapper.ui.widgets import FlowLayout
+    from color_mapper.ui.widgets import FlowLayout
     host = QWidget()
     qtbot.addWidget(host)
     lay = FlowLayout(host, spacing=4)
@@ -256,7 +256,7 @@ def test_card_contents_fit_inside_the_card(opened, qtbot, ui, font):
 def test_pill_radius_is_at_most_half_its_height():
     """Qt draws square corners otherwise (that's why Coverage looked like a box)."""
     import re
-    from colormask_mapper.ui.theme import LIGHT, Metrics, build_stylesheet
+    from color_mapper.ui.theme import LIGHT, Metrics, build_stylesheet
     for m in (Metrics(), Metrics(0.6), Metrics(2.0), Metrics(1.0, 2.0)):
         css = build_stylesheet(LIGHT, m)
         for kind, height in (("name", m.name_h), ("coverage", m.coverage_h), ("tray", m.tray_h)):
@@ -284,7 +284,7 @@ def test_split_views_are_one_unit(opened, qtbot):
 
 
 def test_wider_sidebar_widens_the_cards_and_is_remembered(opened, qtbot):
-    from colormask_mapper.ui.main_window import MainWindow
+    from color_mapper.ui.main_window import MainWindow
     opened.resize(1900, 860)                          # (the sidebar may take a third of it)
     qtbot.wait(30)
     card, hexcard = opened.channels.rows[0]
@@ -320,7 +320,7 @@ def test_status_text_is_centered_in_its_bar(opened):
 
 
 def test_tray_scrollbar_shows_only_when_useful(opened, qtbot):
-    from colormask_mapper.ui.widgets import ColorDot, SwatchTray
+    from color_mapper.ui.widgets import ColorDot, SwatchTray
     tray = SwatchTray()
     qtbot.addWidget(tray)
     tray.resize(200, tray.height())

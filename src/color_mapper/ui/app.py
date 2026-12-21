@@ -49,7 +49,7 @@ def make_app(argv: list[str] | None = None) -> QApplication:
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(argv if argv is not None else sys.argv[:1])
     app.setApplicationName(APP_NAME)
-    app.setOrganizationName("ColorMaskMapper")
+    app.setOrganizationName("ColorMapper")
     app.setStyle("Fusion")    # a neutral base style that follows our stylesheet closely
     load_fonts()
     app.installEventFilter(RoundToolTips(app))

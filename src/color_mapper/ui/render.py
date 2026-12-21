@@ -21,7 +21,7 @@ import numpy as np
 from PySide6.QtGui import QImage
 
 from .. import palette
-from ..core import (AlphaEdit, ColorMaskProject, fade_table, look_up_alpha, mask_alpha_table,
+from ..core import (AlphaEdit, ColorMapProject, fade_table, look_up_alpha, mask_alpha_table,
                     looks_see_through, view_alpha_table)
 from .viewport import array_to_qimage
 
@@ -48,7 +48,7 @@ class RenderInput:
     views: tuple[str, ...]
 
 
-def render_input(p: ColorMaskProject, views: tuple[str, ...],
+def render_input(p: ColorMapProject, views: tuple[str, ...],
                  colors: dict[int, palette.RGBA] | None = None,
                  alpha_edits: list[AlphaEdit] | None = None) -> RenderInput:
     """Collect what :func:`render_views` needs. ``colors`` (channel -> output

@@ -10,9 +10,11 @@
       1. Checks that the version can follow the last release (semantic
          versioning), and that the git working tree is clean (so the
          release = a commit).
-      2. Writes the new version into src/colormask_mapper/__init__.py.
+      2. Writes the new version into src/color_mapper/__init__.py.
       3. Runs the test suite. Any failure aborts the release.
-      4. Builds dist\ColorMaskMapper.exe, and a .sha256 file with its checksum.
+      4. Builds dist\ColorMapper.exe, and a .sha256 file with its checksum.
+         Also a copy named ColorMaskMapper.exe (the name before 1.0), so that
+         0.x copies of the app find the update.
       5. Commits "Release vX.Y.Z", tags it vX.Y.Z.
       6. Asks for confirmation, then pushes and creates the GitHub release
          with the exe and the checksum attached (needs the GitHub CLI `gh`, logged in).
@@ -106,7 +108,7 @@ try {
     }
 
     # --- 2. bump the version (single source of truth) ---------------------
-    $init = Join-Path $RepoRoot "src\colormask_mapper\__init__.py"
+    $init = Join-Path $RepoRoot "src\color_mapper\__init__.py"
     $text = [IO.File]::ReadAllText($init)
     $new  = $text -replace '__version__ = "[^"]*"', "__version__ = `"$Version`""
     # .NET's WriteAllText writes UTF-8 *without* a BOM. (Windows PowerShell's
@@ -122,14 +124,20 @@ try {
     Invoke-Checked { powershell -ExecutionPolicy Bypass -File "$PSScriptRoot\build_exe.ps1" } "Build"
     # Piped through Out-String: PowerShell only waits for a window-type exe
     # (built with --windowed) and collects its output when it is piped.
-    $built = (& "dist\ColorMaskMapper.exe" --version | Out-String).Trim()
+    $built = (& "dist\ColorMapper.exe" --version | Out-String).Trim()
     if ($built -notmatch [regex]::Escape($Version)) { throw "Built exe reports '$built', expected $Version" }
     # The checksum lets the app verify its download before it updates itself
     # (see updater.py). Format, as other tools use it: "<hash>  <file name>".
-    $exePath = Join-Path $RepoRoot "dist\ColorMaskMapper.exe"
+    $exePath = Join-Path $RepoRoot "dist\ColorMapper.exe"
     $hash = (Get-FileHash -Algorithm SHA256 $exePath).Hash.ToLower()
-    [IO.File]::WriteAllText("$exePath.sha256", "$hash  ColorMaskMapper.exe`n")
+    [IO.File]::WriteAllText("$exePath.sha256", "$hash  ColorMapper.exe`n")
     Write-Host "SHA-256: $hash"
+    # The same file under the old name, for copies from before 1.0 (see
+    # OLD_EXE_NAME in updater.py). Keep this until 2.0.
+    $oldPath = Join-Path $RepoRoot "dist\ColorMaskMapper.exe"
+    Copy-Item $exePath $oldPath -Force
+    [IO.File]::WriteAllText("$oldPath.sha256", "$hash  ColorMaskMapper.exe`n")
+    $assets = @($exePath, "$exePath.sha256", $oldPath, "$oldPath.sha256")
 
     # --- 5. commit + tag --------------------------------------------------
     Invoke-Checked { git add $init } "git add"
@@ -146,12 +154,12 @@ try {
     if ($answer -notmatch '^(y|yes)$') {
         Write-Host "Not published. The commit and tag exist locally; run this to publish later:"
         Write-Host "  git push origin HEAD --follow-tags"
-        Write-Host "  gh release create $tag dist\ColorMaskMapper.exe dist\ColorMaskMapper.exe.sha256 --title `"ColorMask Mapper $tag`" --generate-notes"
+        Write-Host "  gh release create $tag $($assets -join ' ') --title `"Color Mapper $tag`" --generate-notes"
         exit 0
     }
     Invoke-Checked { git push origin HEAD --follow-tags } "git push"
     # --generate-notes: GitHub writes release notes from the commits since the last tag.
-    Invoke-Checked { gh release create $tag "dist\ColorMaskMapper.exe" "dist\ColorMaskMapper.exe.sha256" --title "ColorMask Mapper $tag" --generate-notes } "gh release"
+    Invoke-Checked { gh release create $tag @assets --title "Color Mapper $tag" --generate-notes } "gh release"
     Write-Host "Released $tag." -ForegroundColor Green
 }
 finally {

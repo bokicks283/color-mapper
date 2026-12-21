@@ -11,9 +11,9 @@ from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 
-from colormask_mapper import palette
-from colormask_mapper.ui.preferences import Prefs
-from colormask_mapper.ui.selection import Selection
+from color_mapper import palette
+from color_mapper.ui.preferences import Prefs
+from color_mapper.ui.selection import Selection
 from conftest import TWELVE, make_stripes
 
 LEFT, RIGHT = Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton
@@ -28,7 +28,7 @@ def wait_idle(qtbot, w):
 
 
 def open_window(qtbot, tmp_path, image):
-    from colormask_mapper.ui.main_window import MainWindow
+    from color_mapper.ui.main_window import MainWindow
     w = MainWindow(Prefs(QSettings(str(tmp_path / "p.ini"), QSettings.Format.IniFormat)),
                    check_updates=False)
     qtbot.addWidget(w)
@@ -217,7 +217,7 @@ def test_swatch_click_highlights_and_marks(win):
 
 
 def test_swatch_right_click_opens_the_move_menu(win, monkeypatch):
-    from colormask_mapper.ui.widgets import RoundMenu
+    from color_mapper.ui.widgets import RoundMenu
     seen = []
     monkeypatch.setattr(RoundMenu, "show_below",
                         lambda self, anchor: seen.extend(a.text() for a in self.actions()))
@@ -228,7 +228,7 @@ def test_swatch_right_click_opens_the_move_menu(win, monkeypatch):
 
 @pytest.mark.parametrize("selected", [[], [0], [1]])
 def test_swapping_with_the_badge_leaves_the_selection(win, monkeypatch, selected):
-    from colormask_mapper.ui.widgets import RoundMenu
+    from color_mapper.ui.widgets import RoundMenu
     win.selection.channels = list(selected)
     slots = list(win.project.group_slot)
 
@@ -327,7 +327,7 @@ def test_see_all_window(noisy, qtbot):
     QTest.mouseClick(d.grid.viewport(), LEFT, pos=QPoint(x + cell // 2, cell // 2))
     QTest.mouseClick(d.grid.viewport(), LEFT, SHIFT, QPoint(x + cell * 3 // 2, cell // 2))
     assert noisy.selection.colors == set(d.grid.shown[:2].tolist())
-    from colormask_mapper import palette
+    from color_mapper import palette
     code = palette.rgb_to_hex(p.colors[d.grid.shown[5]])
     d.search.setText("#" + code.lower())
     assert [palette.rgb_to_hex(p.colors[i]) for i in d.grid.shown] == [code]

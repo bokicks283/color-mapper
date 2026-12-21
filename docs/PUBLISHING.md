@@ -45,7 +45,7 @@ The script refuses a number that isn't the next patch, minor or major version af
 - [ ] [CHANGELOG.md](../CHANGELOG.md) describes the version and has today's date instead of "not released yet".
 - [ ] The note about the unreleased version is gone from [README.md](../README.md), if there is one.
 - [ ] All of that is committed. The script stops if there are uncommitted changes.
-- [ ] No copy of `dist\ColorMaskMapper.exe` is running.
+- [ ] No copy of `dist\ColorMapper.exe` is running.
 
 ## 3. Release
 
@@ -56,9 +56,9 @@ powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Version 0.3.0
 The script:
 
 1. checks that the version can follow the last release, everything is committed and `gh` is installed
-2. writes the version into `src/colormask_mapper/__init__.py`
+2. writes the version into `src/color_mapper/__init__.py`
 3. runs the tests
-4. builds the exe, checks that it reports the new version, and writes its checksum to `ColorMaskMapper.exe.sha256`
+4. builds the exe, checks that it reports the new version, and writes its checksum to `ColorMapper.exe.sha256`
 5. commits "Release v0.3.0" and tags it `v0.3.0`
 6. **asks whether to publish.** Nothing has left your PC so far
 7. pushes the commit and the tag, and creates the GitHub release with the exe and the checksum
@@ -67,7 +67,7 @@ It needs someone to answer the question, so it refuses to start where nobody can
 
 ## 4. Check it
 
-- [ ] The [release page](https://github.com/bokicks283/colormask-mapper/releases/latest) shows the new version with **both** files. Without the checksum, the app can't update itself.
+- [ ] The [release page](https://github.com/bokicks283/color-mapper/releases/latest) shows the new version with **both** files. Without the checksum, the app can't update itself.
 - [ ] The release notes make sense. GitHub writes them from the merged pull requests; copy the changelog entry in if it's clearer.
 - [ ] An older copy of the app offers the update and installs it. This works from version 0.3.0 on.
 
@@ -76,7 +76,7 @@ It needs someone to answer the question, so it refuses to start where nobody can
 **The script stopped before step 5** (a test or the build failed). Only the version number was changed. Put it back, fix the problem, commit and start again:
 
 ```powershell
-git restore src/colormask_mapper/__init__.py
+git restore src/color_mapper/__init__.py
 ```
 
 **You answered "no".** The commit and the tag exist only on your PC. To publish later, run the two commands the script printed. To drop them instead, check with `git log -1` that the last commit is "Release v0.3.0", then:
@@ -89,7 +89,7 @@ git reset --hard HEAD~1      # removes the last commit and any uncommitted chang
 **The push worked, but creating the release failed.** Create it by hand:
 
 ```powershell
-gh release create v0.3.0 dist\ColorMaskMapper.exe dist\ColorMaskMapper.exe.sha256 --title "ColorMask Mapper v0.3.0" --generate-notes
+gh release create v0.3.0 dist\ColorMapper.exe dist\ColorMapper.exe.sha256 --title "Color Mapper v0.3.0" --generate-notes
 ```
 
 **The published version is broken.** Publish a fixed version with a higher number as soon as you can, because people who already updated only get newer versions. Until then, stop it from being offered to others:
@@ -102,4 +102,4 @@ The app ignores pre-releases and goes back to the last normal release. Don't rep
 
 ## How the app finds updates
 
-The app asks GitHub for the latest release and compares its tag with its own version. It downloads the file named `ColorMaskMapper.exe` and verifies it with `ColorMaskMapper.exe.sha256`, so don't rename them. [How it works](HOW_IT_WORKS.md#9-packaging-and-updates) explains the details.
+The app asks GitHub for the latest release and compares its tag with its own version. It downloads the file named `ColorMapper.exe` and verifies it with `ColorMapper.exe.sha256`, so don't rename them. [How it works](HOW_IT_WORKS.md#9-packaging-and-updates) explains the details.

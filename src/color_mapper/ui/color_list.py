@@ -16,7 +16,7 @@ from PySide6.QtGui import (QColor, QHelpEvent, QMouseEvent, QPainter, QPainterPa
                            QPen)
 from PySide6.QtWidgets import QAbstractScrollArea, QFrame, QHBoxLayout, QLineEdit, QToolTip, QWidget
 
-from ..core import ColorMaskProject
+from ..core import ColorMapProject
 from . import theme
 from . import widgets as W
 from .channel_panel import all_badge_icon, badge_icon, slot_title, swatch_info
@@ -47,7 +47,7 @@ def find_hex(colors: np.ndarray, text: str) -> np.ndarray:
     return found
 
 
-def sort_colors(project: ColorMaskProject, idx: np.ndarray, how: str) -> np.ndarray:
+def sort_colors(project: ColorMapProject, idx: np.ndarray, how: str) -> np.ndarray:
     """``idx`` (color indices) in the chosen order."""
     lab = project.colors_lab[idx]
     if how == "Lightness":
@@ -74,11 +74,11 @@ class ColorGrid(QAbstractScrollArea):
         W.show_bar_on_hover(self)
         self.viewport().setAutoFillBackground(False)      # paintEvent draws a rounded one
         self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
-        self._project: ColorMaskProject | None = None
+        self._project: ColorMapProject | None = None
         self.shown = np.zeros(0, dtype=np.int64)     # color indices, in display order
         self._lit = np.zeros(0, dtype=bool)          # per color of the image: selected?
 
-    def show_colors(self, project: ColorMaskProject, shown: np.ndarray, lit: np.ndarray) -> None:
+    def show_colors(self, project: ColorMapProject, shown: np.ndarray, lit: np.ndarray) -> None:
         self._project, self.shown, self._lit = project, shown, lit
         self._update_range()
         self.viewport().update()
@@ -182,7 +182,7 @@ class ColorListDialog(AppDialog):
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__("Colors", parent, resizable=True)
-        self.project: ColorMaskProject | None = None
+        self.project: ColorMapProject | None = None
         self.channel = 0
         self._members = np.zeros(0, dtype=np.int64)
         m = theme.current()[1]
@@ -235,7 +235,7 @@ class ColorListDialog(AppDialog):
             self.channel = ALL if i == 0 else self.project.order[i - 1]
             self._show_channel()
 
-    def show_channel(self, project: ColorMaskProject, g: int, selection: Selection) -> None:
+    def show_channel(self, project: ColorMapProject, g: int, selection: Selection) -> None:
         """Show channel ``g``, or with ``ALL`` every color (also after an edit)."""
         self.project, self.channel = project, g
         self._lit = selection.lit(project.labels)
