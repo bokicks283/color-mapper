@@ -4,6 +4,7 @@ import pytest
 from PySide6.QtCore import QSettings
 
 from color_mapper import APP_NAME, updater
+from test_ui_round3 import open_image  # noqa: F401
 from color_mapper.ui.preferences import take_over_old
 
 
@@ -148,3 +149,30 @@ def test_failed_jobs_are_logged(qtbot, tmp_path, monkeypatch):
     qtbot.waitUntil(lambda: not w.jobs.busy, timeout=10_000)
     log = Path(os.environ["LOCALAPPDATA"]) / "ColorMapper" / "error.log"
     assert "Opening missing.png failed" in log.read_text(encoding="utf-8")
+
+
+# ----------------------------------------------------- color window bar ------
+
+@pytest.mark.parametrize("look", ["dark", "light"])
+def test_color_window_scrollbar_has_a_track(open_image, qtbot, look):
+    import numpy as np
+    from PIL import Image
+    from color_mapper.ui import theme
+    from test_ui_round3 import pixels
+    noise = np.random.default_rng(1).integers(0, 256, (60, 60, 3), dtype=np.uint8)
+    w = open_image(Image.fromarray(noise))
+    w.prefs.theme = look
+    w.apply_preferences()
+    w.show_color_list(-1)
+    bar = w.color_list.grid.verticalScrollBar()
+    qtbot.waitUntil(lambda: bar.isVisible() and bar.maximum() > 0, timeout=5000)
+    assert not bar.underMouse()                                  # visible without hovering
+    pal = theme.current()[0]
+    image = pixels(bar.grab().toImage())
+    colors = {tuple(int(c) for c in px[:3]) for px in image.reshape(-1, 4) if px[3] == 255}
+
+    def has(hex_color):
+        q = tuple(int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+        return any(sum(abs(a - b) for a, b in zip(c, q)) < 12 for c in colors)
+    assert has(pal.panel) and has(pal.scroll)                    # the track, and the handle in it
+    w.color_list.hide()

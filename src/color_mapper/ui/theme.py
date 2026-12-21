@@ -426,6 +426,16 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     /* widgets.show_bar_on_hover: invisible until the mouse is over the area */
     QScrollBar[shown="false"]::handle {{ background: transparent; }}
     QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+    /* track="on": a rounded track in the panel color, a gap away from the
+       list, with the handle always showing in it (the color window). The
+       width includes the gap: the track is 14 px wide. */
+    QScrollBar[track="on"]:vertical {{
+        background: {p.panel}; width: {m.px(20)}px; margin: 0 0 0 {m.px(6)}px;
+        border-radius: {m.px(7)}px;
+    }}
+    QScrollBar[track="on"]::handle:vertical {{
+        background: {p.scroll}; margin: {m.px(3)}px; border-radius: {m.px(4)}px;
+    }}
     QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
     /* ---- menus: widgets.RoundMenu makes the window itself see-through, so

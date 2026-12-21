@@ -71,7 +71,9 @@ class ColorGrid(QAbstractScrollArea):
         super().__init__(parent)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        W.show_bar_on_hover(self)
+        # A scrollbar with its own track, always visible (see "track" in
+        # theme.py): this is a list to scroll through, unlike the sidebar.
+        self.verticalScrollBar().setProperty("track", "on")
         self.viewport().setAutoFillBackground(False)      # paintEvent draws a rounded one
         self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
         self._project: ColorMapProject | None = None
