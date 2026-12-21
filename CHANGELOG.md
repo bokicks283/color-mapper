@@ -2,7 +2,7 @@
 
 Versions follow [Semantic Versioning](https://semver.org), MAJOR.MINOR.PATCH: the last number goes up for fixes, the middle one for new features, the first one for changes that break something, listed under **Breaking**. Before 1.0.0, the middle number also went up for breaking changes.
 
-## 1.0.0 (not released yet)
+## 1.0.0 (2026-12-21)
 
 From this version on, projects, exported files, the command line and the release files stay compatible until 2.0.
 
