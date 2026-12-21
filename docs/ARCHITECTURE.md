@@ -12,13 +12,13 @@ Where things are in the code, how they work together, and where to add something
    pixels, colors, channels                 cli.py  (the command line)
              |
              v
-   mask, reconstruction, .txt, .json, .cmproj.json
+   mask, reconstruction, .txt, .json, .cmap project
 ```
 
 - **`ColorMapProject`** in `core.py` is the heart. It holds one texture and its channels, and does all the work: sorting, editing, rendering, exporting. It knows nothing about windows.
 - **The editor and the command line** only call its methods. Anything the editor can do to a project can also be done from a script or a test.
 
-**Words:** the app says *channel*, the code says *group*. They're the same thing. A *slot* is one of the 8 mask colors: R, G, B, C, M, Y, W, K.
+**Words:** the app and the files say *channel*, the code says *group*. They're the same thing. A *slot* is one of the 8 mask colors: R, G, B, C, M, Y, W, K.
 
 ## Modules
 
@@ -26,7 +26,7 @@ Where things are in the code, how they work together, and where to add something
 
 | File | Job |
 |---|---|
-| `core.py` | the project: analysis, sorting, edits, export, project files |
+| `core.py` | the project: analysis, sorting, edits, export, `.cmap` project files |
 | `palette.py` | the 8 slots, and the math for sRGB, linear and Lab colors |
 | `cli.py` | the command line |
 | `updater.py` | finds, verifies and installs new versions |
@@ -37,7 +37,7 @@ Where things are in the code, how they work together, and where to add something
 
 | File | Job |
 |---|---|
-| `app.py` | starts Qt, loads the fonts, opens the window |
+| `app.py` | starts Qt, loads the fonts and the icon, opens the window |
 | `main_window.py` | the main window. **Every edit goes through here** |
 | `channel_panel.py` | the list of channels on the left |
 | `viewport.py` | the views and their layout, zooming, panning, the box tool, and placing the tools on the views |
@@ -49,6 +49,8 @@ Where things are in the code, how they work together, and where to add something
 | `dropper.py` | the color dropper of the picker: a see-through window over the Original view |
 | `dialogs.py` | the frame of all our windows, messages, and Export |
 | `preferences.py` | the saved preferences and their window |
+| `file_types.py` | tells Windows to open `.cmap` files with the exe (registry, your user only) |
+| `errors.py` | writes unexpected errors to `error.log` and shows a message |
 | `update_dialog.py` | the download progress window |
 | `titlebar.py` | the custom title bar, snapping and resizing |
 | `widgets.py` | shared parts: pills, sliders, swatches, menus |
@@ -155,5 +157,7 @@ Slow work would freeze the window, so it runs on other threads. The main window 
 | `test_ui_round5.py` | rounded tooltips, letters on the badges, the channel count in the sidebar |
 | `test_ui_dropper.py` | the color dropper |
 | `test_ui_tools.py` | picker, Color Shift, alpha, export, project files |
+| `test_cmap.py` | `.cmap` files, older project layouts, opening by double-click, the file type |
+| `test_release_1_0.py` | the new name, release files, the icon, the error log, the color window's scrollbar |
 
 Tests use images generated in code. **Never add real game textures to the repository.**

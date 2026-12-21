@@ -2,7 +2,7 @@
 
 A guided tour of the ideas behind the code, for anyone who wants to understand or change it. Every section names the file and function it explains. For a map of the modules, see [Architecture](ARCHITECTURE.md); for using the app, see the [User guide](USER_GUIDE.md).
 
-> **Channels vs. groups.** The app and its docs say **channel** for "a set of colors that share one mask color". The code says **group** (`labels`, `group_slot`, `merge_groups`...) and so do project files (the `"groups"` key). Renaming the code would gain nothing and break every saved `.cmproj.json`, so the old word stays inside, and *slot* still means one of the 8 mask colors (R, G, B, C, M, Y, W, K).
+> **Channels vs. groups.** The app and its docs say **channel** for "a set of colors that share one mask color". The code says **group** (`labels`, `group_slot`, `merge_groups`...), and so did project files before 1.0 (the `"groups"` key, now `"channels"`). Renaming the code would gain nothing, so the old word stays inside, and *slot* still means one of the 8 mask colors (R, G, B, C, M, Y, W, K).
 
 ---
 
@@ -241,6 +241,11 @@ The window keeps two stacks. Undo pushes the current state on the redo stack and
   - `apply_project()` re-applies it, matching exact colors with a binary search (`np.searchsorted` on the packed integers).
   - Colors that aren't in the saved mapping go to the group of the nearest saved color in Lab.
   - That's how one hand-tuned mapping can batch-process texture variants.
+- **The `.cmap` container** (`save_project`, `open_project`, `read_project`): a ZIP with `project.json` and the texture's own bytes under `texture/`. ZIP is what `.docx` and `.jar` files are too: Python's `zipfile` reads and writes it, and anyone can look inside.
+  - PNG, JPG and WEBP are already compressed, so they're *stored*; TGA, BMP and TIFF are *deflated*.
+  - `TextureFile` remembers where the bytes came from, with the file's size and modification time. On save they're read again; if the file changed meanwhile, the app's own pixels go in as a PNG instead, so the project always matches what you edited.
+  - Saving writes to `name.cmap.tmp` and then renames it over the old file (`os.replace`). A crash halfway leaves the old project intact.
+  - `"format": 1` is checked first (`check_format`). Old names (`groups`, `k`, `ignore_alpha`) are translated when reading, in `apply_project` and `Settings.from_dict`.
 
 ---
 

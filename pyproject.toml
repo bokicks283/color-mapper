@@ -25,8 +25,10 @@ requires-python = ">=3.10"
 authors = [{ name = "color-mapper contributors" }]
 keywords = ["unreal", "texture", "mask", "color-id", "gamedev", "palette"]
 classifiers = [
+    "Development Status :: 5 - Production/Stable",
     "Programming Language :: Python :: 3",
-    "Operating System :: OS Independent",
+    # The editor, the exe and the .cmap file type are made for Windows.
+    "Operating System :: Microsoft :: Windows",
     "Topic :: Multimedia :: Graphics",
 ]
 
@@ -64,6 +66,7 @@ color-mapper-gui = "color_mapper.ui.app:main"
 
 [project.urls]
 Homepage = "https://github.com/bokicks283/color-mapper"
+Issues = "https://github.com/bokicks283/color-mapper/issues"
 
 [tool.setuptools.dynamic]
 version = { attr = "color_mapper.__version__" }

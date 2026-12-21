@@ -17,7 +17,7 @@ If you installed the Python package instead (see the [build guide](BUILD.md)), t
 | `ColorMapper.exe crate.png` | writes the files next to the image |
 | `ColorMapper.exe crate.png -o out -k 6` | 6 channels, into the folder `out` |
 | `ColorMapper.exe textures -o out` | every image in a folder |
-| `ColorMapper.exe textures --mapping crate.cmproj.json` | the same channels for every image |
+| `ColorMapper.exe textures --mapping crate.cmap` | the same channels for every image |
 | `ColorMapper.exe sign.png --alpha-threshold 128` | alpha below 128 counts as transparent |
 | `ColorMapper.exe sign.png --ignore-alpha` | a fully opaque mask |
 | `ColorMapper.exe rock.png --alpha-data` | the alpha isn't transparency: copy it to the mask unchanged |
@@ -41,7 +41,7 @@ If you installed the Python package instead (see the [build guide](BUILD.md)), t
 | `--format TYPE` | `png`, `tga`, `bmp` or `tiff` | png |
 | `--tga-rle` | compress TGA files (still lossless) | off |
 | `--reconstruction` | also write a picture of the final look | off |
-| `--no-project` | don't write the `.cmproj.json` file | off |
+| `--no-project` | don't write the `.cmap` project | off |
 | `--check-update` | check for a newer version and exit | |
 | `--version`, `--help` | print and exit | |
 
@@ -53,14 +53,14 @@ Input files can be PNG, TGA, JPG, BMP, TIFF or WEBP.
 
 ## What it writes
 
-For `crate.png`: `crate_mask.png`, `crate_colors.txt`, `crate_colors.json` and `crate.cmproj.json`, plus `crate_reconstruction.png` with `--reconstruction`. [File formats](FILE_FORMATS.md) describes them. **Existing files with these names are overwritten.**
+For `crate.png`: `crate_mask.png`, `crate_colors.txt`, `crate_colors.json` and `crate.cmap`, plus `crate_reconstruction.png` with `--reconstruction`. [File formats](FILE_FORMATS.md) describes them. **Existing files with these names are overwritten.**
 
 In a folder, files named `..._mask` or `..._reconstruction` are skipped, so you can run it on the same folder again.
 
 ## Same channels for many textures
 
 1. Set up one texture in the editor and save the project (**Ctrl+S**).
-2. Run the others with `--mapping that_project.cmproj.json`.
+2. Run the others with `--mapping that_project.cmap`.
 
 Every image then uses the same channels, including any channel colors and opacity you changed. Colors the project doesn't know go to the channel with the closest color. The alpha settings come from the command line, not from the project.
 

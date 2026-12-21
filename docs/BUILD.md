@@ -22,6 +22,8 @@ The script creates a separate Python environment called `color-mapper` with ever
 
 If `conda` isn't recognized, use the **Anaconda Prompt** from the Start menu for `conda activate`.
 
+Before 1.0 the environment was called `colormask`. If you still have it, remove it with `conda env remove -n colormask`.
+
 **Without conda,** you can run and test the app with any Python 3.10 or newer. The build script needs the conda environment.
 
 ```powershell
@@ -46,7 +48,7 @@ pytest      # all tests; no windows open
 pyright     # type check, the same one VS Code shows
 ```
 
-Both should finish without errors before you commit. One test file is enough while you work, for example `pytest tests/test_core.py`.
+Both should finish without errors before you commit. GitHub runs both again on every pull request (the **tests** check); wait for it to be green before merging. One test file is enough while you work, for example `pytest tests/test_core.py`.
 
 ## 5. Build the exe
 
