@@ -13,7 +13,7 @@ While MAJOR is 0, breaking changes raise MINOR instead. What counts as
 breaking is listed in ``docs/PUBLISHING.md``.
 """
 
-__version__ = "0.4.0"
+__version__ = "1.0.0"
 
 # The GitHub repository ("owner/name") that releases are published to.
 # The update checker asks GitHub's API for the latest release of this repo.
