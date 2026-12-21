@@ -273,7 +273,7 @@ def test_from_source_nothing_happens(registry):
     assert file_types._get(rf"{TEST_KEY}\.cmap") is None
 
 
-@pytest.mark.parametrize("answer, on", [("Yes", True), ("Not now", False), ("", False)])
+@pytest.mark.parametrize("answer, on", [("Yes", True), ("Not now", False)])
 def test_asked_once(win, registry, tmp_path, monkeypatch, answer, on):
     from color_mapper.ui import main_window
     exe = tmp_path / "ColorMapper.exe"
@@ -285,6 +285,18 @@ def test_asked_once(win, registry, tmp_path, monkeypatch, answer, on):
     assert file_types.is_registered(exe) == on
     win.check_file_type()
     assert len(asked) == 1
+
+
+def test_closed_question_asks_again(win, registry, tmp_path, monkeypatch):
+    from color_mapper.ui import main_window
+    exe = tmp_path / "ColorMapper.exe"
+    asked = []
+    monkeypatch.setattr(updater, "running_exe", lambda: exe)
+    monkeypatch.setattr(main_window, "choose", lambda *a: asked.append(a) or "")
+    win.check_file_type()
+    assert win.prefs.file_type == "" and not file_types.is_registered(exe)
+    win.check_file_type()
+    assert len(asked) == 2
 
 
 def test_not_asked_from_source(win, monkeypatch):

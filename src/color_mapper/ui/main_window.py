@@ -437,7 +437,8 @@ class MainWindow(QMainWindow):
 
     def check_file_type(self) -> None:
         """At the start of the exe: ask once whether .cmap files should open
-        with it, and keep the registry pointing at this exe if so."""
+        with it, and keep the registry pointing at this exe if so. Closing the
+        question without an answer asks again on the next start."""
         exe = updater.running_exe()
         if exe is None:
             return
@@ -446,6 +447,8 @@ class MainWindow(QMainWindow):
                             "Open .cmap project files with Color Mapper when you double-click them?\n\n"
                             "This is only for your Windows user. You can change it in Preferences.",
                             ["Not now", "Yes"])
+            if not answer:
+                return                           # closed: no answer yet
             self.prefs.file_type = "on" if answer == "Yes" else "off"
         file_types.sync(exe, self.prefs.file_type == "on")
 
