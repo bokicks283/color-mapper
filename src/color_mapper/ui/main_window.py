@@ -57,6 +57,7 @@ from .channel_panel import ChannelPanel, badge_icon, move_menu, swatch_info
 from .color_list import ALL, ColorListDialog
 from .color_tools import AlphaPanel, ColorPicker, ColorShiftDialog
 from .dialogs import ExportDialog, choose, inform
+from .errors import log_error
 from .preferences import Prefs, PreferencesDialog
 from .render import render_input, render_overlays, render_views
 from .selection import Selection
@@ -588,6 +589,8 @@ class MainWindow(QMainWindow):
 
     def _job_failed(self, what: str):
         def handler(exc: Exception) -> None:
+            # Into the log too: the message shows only the last line.
+            log_error(f"{what} failed:\n" + getattr(exc, "__traceback_text__", repr(exc)))
             inform(self, APP_NAME, f"{what} failed:\n{exc}")
             self.show_status()
         return handler

@@ -18,6 +18,7 @@ from PySide6.QtGui import QFontDatabase, QGuiApplication, QIcon
 from PySide6.QtWidgets import QApplication
 
 from .. import APP_NAME
+from .errors import ErrorHook
 from .widgets import RoundToolTips
 
 FONT_DIR = Path(__file__).resolve().parent / "fonts"
@@ -69,6 +70,8 @@ def main(image: str | None = None) -> int:
     app = make_app()
     from .main_window import MainWindow   # after the app exists (fonts loaded)
     window = MainWindow()
+    # Errors nothing else handles: into error.log, and a message (errors.py).
+    ErrorHook(lambda: window).install()
     window.show()
     if image:
         window.open_image(image)

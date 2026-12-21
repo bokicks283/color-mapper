@@ -1,5 +1,6 @@
 """Tests for what changed for 1.0: the new name, ..."""
 
+import pytest
 from PySide6.QtCore import QSettings
 
 from color_mapper import APP_NAME, updater
@@ -65,3 +66,85 @@ def test_icon_in_the_window_and_title_bar(qtbot, tmp_path):
     assert not bar.icon.pixmap().isNull()
     middle = bar.icon.mapTo(w, bar.icon.rect().center())
     assert bar.zone_at(QPoint(middle)) == HTCAPTION              # the window drags by it
+
+
+# ------------------------------------------------------------- errors ------
+
+def raising_hook(tmp_path, parent=None):
+    from color_mapper.ui.errors import ErrorHook
+    hook = ErrorHook(lambda: parent, tmp_path)
+    told = []
+    hook.tell = lambda short, details, path: told.append((short, details, path))   # type: ignore[method-assign]
+    return hook, told
+
+
+def error_info(message: str):
+    try:
+        raise RuntimeError(message)
+    except RuntimeError as exc:
+        return type(exc), exc, exc.__traceback__
+
+
+def test_errors_go_into_the_log(tmp_path):
+    hook, told = raising_hook(tmp_path)
+    hook.handle(*error_info("first"))
+    (short, details, path), = told
+    assert short == "RuntimeError: first" and "Traceback" in details
+    assert path == tmp_path / "error.log"
+    text = path.read_text(encoding="utf-8")
+    assert "Color Mapper" in text and "RuntimeError: first" in text and "error_info" in text
+
+
+def test_a_second_error_only_goes_into_the_log(tmp_path):
+    hook, told = raising_hook(tmp_path)
+
+    def tell(short, details, path):
+        told.append(short)
+        hook.handle(*error_info("while the message is open"))
+    hook.tell = tell                                              # type: ignore[method-assign]
+    hook.handle(*error_info("first"))
+    assert told == ["RuntimeError: first"]
+    assert "while the message is open" in (tmp_path / "error.log").read_text(encoding="utf-8")
+    hook.handle(*error_info("later"))                             # once closed, shown again
+    assert len(told) == 2
+
+
+def test_the_log_keeps_the_newest(tmp_path):
+    from color_mapper.ui import errors
+    for i in range(400):
+        errors.log_error(f"entry {i}\n" + "x" * 2000, tmp_path)
+    text = (tmp_path / "error.log").read_text(encoding="utf-8")
+    assert len(text) <= errors.LOG_LIMIT and text.startswith("=== ")
+    assert "entry 399" in text and "entry 0\n" not in text
+
+
+@pytest.mark.qt_no_exception_capture
+def test_errors_in_qt_callbacks_reach_the_hook(qtbot, tmp_path, monkeypatch):
+    """A click that fails must not vanish (Qt calls the hook for it)."""
+    import sys
+    from PySide6.QtWidgets import QPushButton
+    hook, told = raising_hook(tmp_path)
+    monkeypatch.setattr(sys, "excepthook", hook.handle)
+    button = QPushButton()
+    qtbot.addWidget(button)
+
+    def fail():
+        raise ValueError("in a click")
+    button.clicked.connect(fail)
+    button.click()
+    assert told and told[0][0] == "ValueError: in a click"
+
+
+def test_failed_jobs_are_logged(qtbot, tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    from color_mapper.ui import main_window
+    from color_mapper.ui.main_window import MainWindow
+    from color_mapper.ui.preferences import Prefs
+    monkeypatch.setattr(main_window, "inform", lambda *_a: None)
+    w = MainWindow(Prefs(ini(tmp_path, "p")), check_updates=False)
+    qtbot.addWidget(w)
+    w.open_image(tmp_path / "missing.png")
+    qtbot.waitUntil(lambda: not w.jobs.busy, timeout=10_000)
+    log = Path(os.environ["LOCALAPPDATA"]) / "ColorMapper" / "error.log"
+    assert "Opening missing.png failed" in log.read_text(encoding="utf-8")

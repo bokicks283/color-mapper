@@ -50,6 +50,13 @@ def dont_ask_to_save(monkeypatch):
     monkeypatch.setattr("color_mapper.ui.main_window.choose", lambda *_args: "Don't save")
 
 
+@pytest.fixture(autouse=True)
+def private_app_data(monkeypatch, tmp_path_factory):
+    """The error log goes to %LOCALAPPDATA%: during tests, to a folder of
+    their own instead of the real one."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path_factory.mktemp("appdata")))
+
+
 @pytest.fixture(scope="session")
 def qapp():
     """Replace pytest-qt's plain QApplication with ours, so every UI test runs
