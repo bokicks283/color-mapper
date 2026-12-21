@@ -176,3 +176,49 @@ def test_color_window_scrollbar_has_a_track(open_image, qtbot, look):
         return any(sum(abs(a - b) for a, b in zip(c, q)) < 12 for c in colors)
     assert has(pal.panel) and has(pal.scroll)                    # the track, and the handle in it
     w.color_list.hide()
+
+
+@pytest.mark.parametrize("percent", range(60, 201, 10))
+def test_scrollbar_radii_fit_at_every_ui_size(percent):
+    """Qt draws square corners when a radius is more than half the width."""
+    from color_mapper.ui.theme import Metrics, scroll_sizes
+    s = scroll_sizes(Metrics(ui_scale=percent / 100))
+    assert 2 * s.bar_radius <= s.bar and 2 * s.flat_radius <= s.flat
+    assert 2 * s.track_radius <= s.track - s.gap
+    assert s.handle == s.track - s.gap - 2 * s.handle_margin
+    assert 2 * s.handle_radius <= s.handle and s.handle_radius >= 1
+
+
+@pytest.mark.parametrize("percent", [100, 120, 140])
+def test_color_window_scrollbar_is_round(open_image, qtbot, percent):
+    """The corners of the track and of its handle aren't painted."""
+    import numpy as np
+    from PIL import Image
+    from color_mapper.ui import theme
+    from test_ui_round3 import pixels
+    noise = np.random.default_rng(1).integers(0, 256, (60, 60, 3), dtype=np.uint8)
+    w = open_image(Image.fromarray(noise))
+    w.prefs.ui_percent = percent
+    w.apply_preferences()
+    w.show_color_list(-1)
+    bar = w.color_list.grid.verticalScrollBar()
+    qtbot.waitUntil(lambda: bar.isVisible() and bar.maximum() > 0, timeout=5000)
+    pal = theme.current()[0]
+    # The window, cut to the bar: grabbing the bar alone would fill what's
+    # around its rounded corners with the panel color.
+    rect = bar.rect().translated(bar.mapTo(w.color_list, bar.rect().topLeft()))
+    image = pixels(w.color_list.grab(rect).toImage()).astype(int)
+
+    def where(hex_color):
+        q = np.array([int(hex_color[i:i + 2], 16) for i in (1, 3, 5)])
+        return (np.abs(image[..., :3] - q).sum(axis=2) < 12) & (image[..., 3] == 255)
+
+    def corner_is_empty(mask):
+        ys, xs = np.nonzero(mask)
+        assert len(ys), "not painted at all"
+        return not mask[ys.min(), xs.min()]
+    handle = where(pal.scroll)
+    track = where(pal.panel) | handle
+    assert corner_is_empty(handle), f"square handle at {percent}%"
+    assert corner_is_empty(track), f"square track at {percent}%"
+    w.color_list.hide()
