@@ -250,6 +250,36 @@ def code(rgb, alpha: int = 255) -> str:
     return color_code(rgb, alpha, _code_style)
 
 
+@dataclass(frozen=True)
+class ScrollSizes:
+    """The scrollbars' widths and corner radii, in pixels, at one UI size.
+
+    Qt draws *square* corners when a radius is more than half of what it
+    rounds, so each radius here is half the real width, rounded down. Scaling
+    a radius on its own doesn't work: at 120%, ``px(4)`` is 5 but the handle
+    of the track is only 9 pixels wide.
+    """
+    bar: int            # the hover scrollbars: vertical width, ...
+    bar_radius: int
+    flat: int           # ... and horizontal height
+    flat_radius: int
+    track: int          # the color window's bar, the gap included
+    gap: int            # between the list and the track
+    track_radius: int
+    handle_margin: int  # around the handle, inside the track
+    handle: int         # the handle's real width
+    handle_radius: int
+
+
+def scroll_sizes(m: Metrics) -> ScrollSizes:
+    bar, flat = m.px(8), m.px(6)
+    track, gap, margin = m.px(20), m.px(6), m.px(3)
+    handle = max(2, track - gap - 2 * margin)
+    return ScrollSizes(bar=bar, bar_radius=bar // 2, flat=flat, flat_radius=flat // 2,
+                       track=track, gap=gap, track_radius=(track - gap) // 2,
+                       handle_margin=margin, handle=handle, handle_radius=handle // 2)
+
+
 def build_stylesheet(p: Palette, m: Metrics) -> str:
     """The whole app's QSS for palette ``p`` at sizes ``m``.
 
@@ -263,6 +293,7 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
     """
     r_pill = m.pill_h // 2
     r_small = m.small_pill_h // 2
+    s = scroll_sizes(m)
     return f"""
     * {{
         font-family: "{FONT_UI}";
@@ -414,18 +445,30 @@ def build_stylesheet(p: Palette, m: Metrics) -> str:
 
     /* ---- scroll areas and scrollbars: thin rounded bars ---- */
     QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; border: none; }}
+    /* Every radius comes from scroll_sizes: more than half the width and
+       Qt draws square corners instead. */
     QScrollBar:vertical {{
-        background: transparent; width: {m.px(8)}px; margin: {m.card_radius}px 0;
+        background: transparent; width: {s.bar}px; margin: {m.card_radius}px 0;
     }}
     QScrollBar:horizontal {{
-        background: transparent; height: {m.px(6)}px; margin: 0 {m.px(12)}px;
+        background: transparent; height: {s.flat}px; margin: 0 {m.px(12)}px;
     }}
-    QScrollBar::handle {{ background: {p.scroll}; border-radius: {m.px(3)}px; }}
-    QScrollBar::handle:vertical {{ min-height: {m.px(40)}px; border-radius: {m.px(4)}px; }}
+    QScrollBar::handle {{ background: {p.scroll}; border-radius: {s.flat_radius}px; }}
+    QScrollBar::handle:vertical {{ min-height: {m.px(40)}px; border-radius: {s.bar_radius}px; }}
     QScrollBar::handle:horizontal {{ min-width: {m.px(30)}px; }}
     /* widgets.show_bar_on_hover: invisible until the mouse is over the area */
     QScrollBar[shown="false"]::handle {{ background: transparent; }}
     QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+    /* track="on": a rounded track in the panel color, a gap away from the
+       list, with the handle always showing in it (the color window). The
+       width includes the gap: at 100% the track is 14 px wide. */
+    QScrollBar[track="on"]:vertical {{
+        background: {p.panel}; width: {s.track}px; margin: 0 0 0 {s.gap}px;
+        border-radius: {s.track_radius}px;
+    }}
+    QScrollBar[track="on"]::handle:vertical {{
+        background: {p.scroll}; margin: {s.handle_margin}px; border-radius: {s.handle_radius}px;
+    }}
     QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
     /* ---- menus: widgets.RoundMenu makes the window itself see-through, so

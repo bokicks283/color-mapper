@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from colormask_mapper import palette
-from colormask_mapper.core import ColorMaskProject, Settings, assign_slots, weighted_kmeans
+from color_mapper import palette
+from color_mapper.core import ColorMapProject, Settings, assign_slots, weighted_kmeans
 from conftest import TWELVE, make_stripes
 
 CORNERS = {tuple(c) for c in palette.SLOT_RGB.values()}
@@ -22,14 +22,14 @@ def mask_colors(img: Image.Image) -> set:
 def test_corner_image_maps_to_itself():
     # An image that already uses the 8 exact corners must come out unchanged.
     img = make_stripes(list(palette.SLOT_RGB.values()))
-    proj = ColorMaskProject(img)
+    proj = ColorMapProject(img)
     proj.auto_group()
     assert proj.num_groups == 8
     assert np.array_equal(np.asarray(proj.render_mask()), np.asarray(img))
 
 
 def test_twelve_colors_reduce_to_valid_mask(twelve_color_image):
-    proj = ColorMaskProject(twelve_color_image, Settings(k=8))
+    proj = ColorMapProject(twelve_color_image, Settings(k=8))
     proj.auto_group()
     assert 1 <= proj.num_groups <= 8
     assert len(set(proj.group_slot)) == proj.num_groups       # slots are distinct
@@ -37,7 +37,7 @@ def test_twelve_colors_reduce_to_valid_mask(twelve_color_image):
 
 
 def test_similar_colors_grouped_together(twelve_color_image):
-    proj = ColorMaskProject(twelve_color_image, Settings(k=8))
+    proj = ColorMapProject(twelve_color_image, Settings(k=8))
     proj.auto_group()
     g = lambda rgb: proj.labels[proj.color_index_of(rgb)]
     assert g((200, 30, 30)) == g((210, 40, 35))     # the two reds
@@ -45,7 +45,7 @@ def test_similar_colors_grouped_together(twelve_color_image):
 
 
 def test_k_limits_groups(twelve_color_image):
-    proj = ColorMaskProject(twelve_color_image, Settings(k=3))
+    proj = ColorMapProject(twelve_color_image, Settings(k=3))
     proj.auto_group()
     assert proj.num_groups == 3
 
@@ -67,7 +67,7 @@ def test_assign_slots_picks_nearest_corners():
 def test_representative_color_is_linear_average():
     # Half pure black, half pure white -> linear mean 0.5 -> sRGB 188, not 128.
     img = make_stripes([(0, 0, 0), (255, 255, 255)])
-    proj = ColorMaskProject(img, Settings(k=1))
+    proj = ColorMapProject(img, Settings(k=1))
     proj.auto_group()
     assert proj.representative_rgb(0) == (188, 188, 188)
 
@@ -83,7 +83,7 @@ def _alpha_image():
 
 
 def test_alpha_threshold_excludes_transparent_pixels():
-    proj = ColorMaskProject(_alpha_image(), Settings(k=8, alpha_threshold=8))
+    proj = ColorMapProject(_alpha_image(), Settings(k=8, alpha_threshold=8))
     proj.auto_group()
     assert proj.num_groups == 1                     # green didn't create a group
     out = np.asarray(proj.render_mask())
@@ -91,13 +91,13 @@ def test_alpha_threshold_excludes_transparent_pixels():
 
 
 def test_alpha_threshold_is_configurable():
-    proj = ColorMaskProject(_alpha_image(), Settings(k=8, alpha_threshold=0))
+    proj = ColorMapProject(_alpha_image(), Settings(k=8, alpha_threshold=0))
     proj.auto_group()
     assert proj.num_groups == 2                     # threshold 0: green counts
 
 
 def test_ignore_alpha_makes_everything_opaque():
-    proj = ColorMaskProject(_alpha_image(), Settings(k=8, alpha_mode="ignore"))
+    proj = ColorMapProject(_alpha_image(), Settings(k=8, alpha_mode="ignore"))
     proj.auto_group()
     assert proj.num_groups == 2
     assert (np.asarray(proj.render_mask())[..., 3] == 255).all()
@@ -113,7 +113,7 @@ def test_invalid_settings_rejected():
 # --- manual edits ------------------------------------------------------------
 
 def test_set_slot_swaps(twelve_color_image):
-    proj = ColorMaskProject(twelve_color_image)
+    proj = ColorMapProject(twelve_color_image)
     proj.auto_group()
     a_old, b_old = proj.group_slot[0], proj.group_slot[1]
     proj.set_slot(0, b_old)
@@ -121,7 +121,7 @@ def test_set_slot_swaps(twelve_color_image):
 
 
 def test_merge_and_split(twelve_color_image):
-    proj = ColorMaskProject(twelve_color_image, Settings(k=8))
+    proj = ColorMapProject(twelve_color_image, Settings(k=8))
     proj.auto_group()
     n = proj.num_groups
     assert n == 8
@@ -137,7 +137,7 @@ def test_merge_and_split(twelve_color_image):
 
 def test_move_color_removes_empty_group():
     img = make_stripes([(255, 0, 0), (0, 0, 255)])
-    proj = ColorMaskProject(img, Settings(k=2))
+    proj = ColorMapProject(img, Settings(k=2))
     proj.auto_group()
     blue = proj.color_index_of((0, 0, 255))
     red = proj.color_index_of((255, 0, 0))
@@ -149,7 +149,7 @@ def test_move_color_removes_empty_group():
 
 def test_new_group_from_colors_and_undo():
     img = make_stripes([(255, 0, 0), (250, 5, 5), (0, 0, 255)])
-    proj = ColorMaskProject(img, Settings(k=2))
+    proj = ColorMapProject(img, Settings(k=2))
     proj.auto_group()
     snap = proj.snapshot()
     pink = proj.color_index_of((250, 5, 5))
@@ -161,7 +161,7 @@ def test_new_group_from_colors_and_undo():
 
 
 def test_group_at_pixel(twelve_color_image):
-    proj = ColorMaskProject(twelve_color_image)
+    proj = ColorMapProject(twelve_color_image)
     proj.auto_group()
     assert proj.group_at_pixel(0, 0) == proj.labels[proj.color_index_of((200, 30, 30))]
 
@@ -169,7 +169,7 @@ def test_group_at_pixel(twelve_color_image):
 # --- export & projects -------------------------------------------------------
 
 def test_export_files_and_report(tmp_path, twelve_color_image):
-    proj = ColorMaskProject(twelve_color_image)
+    proj = ColorMapProject(twelve_color_image)
     proj.auto_group()
     paths = proj.export(tmp_path, stem="tex", save_reconstruction=True)
     for p in paths.values():
@@ -186,26 +186,26 @@ def test_export_files_and_report(tmp_path, twelve_color_image):
 
 
 def test_project_roundtrip_reproduces_mask(tmp_path, twelve_color_image):
-    proj = ColorMaskProject(twelve_color_image)
+    proj = ColorMapProject(twelve_color_image)
     proj.auto_group()
     proj.merge_groups(2, 0)                         # a manual edit
     proj.set_slot(0, "W")
     path = tmp_path / "p.cmproj.json"
     proj.save_project(path)
 
-    again = ColorMaskProject(twelve_color_image)
+    again = ColorMapProject(twelve_color_image)
     missing = again.apply_project(path)
     assert missing == 0
     assert np.array_equal(np.asarray(again.render_mask()), np.asarray(proj.render_mask()))
 
 
 def test_project_handles_unknown_colors(tmp_path, twelve_color_image):
-    proj = ColorMaskProject(twelve_color_image)
+    proj = ColorMapProject(twelve_color_image)
     proj.auto_group()
     data = proj.project_dict()
     # A slightly different variant of the texture: one red nudged by 1.
     variant = make_stripes([(201, 30, 30)] + TWELVE[1:])
-    other = ColorMaskProject(variant)
+    other = ColorMapProject(variant)
     assert other.apply_project(data) == 1
     assert other.labels[other.color_index_of((201, 30, 30))] == \
         proj.labels[proj.color_index_of((200, 30, 30))]

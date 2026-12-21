@@ -1,6 +1,6 @@
-"""colormask_mapper - turn any texture into an 8-color RGBCMYWK material-ID mask.
+"""color_mapper - turn any texture into an 8-color RGBCMYWK material-ID mask.
 
-This file makes ``src/colormask_mapper`` a Python *package* (a folder you can
+This file makes ``src/color_mapper`` a Python *package* (a folder you can
 ``import``). It is also the **single source of truth for the version number**:
 
 * ``pyproject.toml`` reads ``__version__`` from here when building/installing.
@@ -17,6 +17,6 @@ __version__ = "0.4.0"
 
 # The GitHub repository ("owner/name") that releases are published to.
 # The update checker asks GitHub's API for the latest release of this repo.
-GITHUB_REPO = "bokicks283/colormask-mapper"
+GITHUB_REPO = "bokicks283/color-mapper"
 
-APP_NAME = "ColorMask Mapper"
+APP_NAME = "Color Mapper"

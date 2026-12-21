@@ -22,7 +22,7 @@ On the left are the **channels**: up to 8, one for each mask color. On the right
 
 ## The basic steps
 
-1. **Import** a texture with the first button of the toolbar or **Ctrl+O**. Its colors are sorted into channels right away.
+1. **Open** a texture with the first button of the toolbar or **Ctrl+O**. Its colors are sorted into channels right away.
 2. **Compare** the views, and adjust the channels where you want something else.
 3. **Export** with **Ctrl+E**, then follow the [Unreal guide](UNREAL_GUIDE.md).
 4. **Save the project** with **Ctrl+S** if you may want to change it later.
@@ -33,7 +33,7 @@ Tools that matter for all views are in the toolbar beside the tabs. Tools that b
 
 | Where | Tools |
 |---|---|
-| Toolbar | Import, Export, Undo, Redo, [Select similar, Box select](#selecting), [All colors](#all-colors), [Fit, Split](#views), [what the alpha means](#alpha) |
+| Toolbar | Open, Export, Undo, Redo, [Select similar, Box select](#selecting), [All colors](#all-colors), [Fit, Split](#views), [what the alpha means](#alpha) |
 | Above the channel list | [number of channels](#auto-assign) |
 | **Color Map** view | [Detail, Auto Assign](#auto-assign) |
 | **Reconstruction** view | [Color Shift, Reset colors](#changing-colors) |
@@ -70,7 +70,7 @@ The order follows the tabs, from left to right. **Drag a tab** to move its view 
 
 ## Auto Assign
 
-Importing a texture runs Auto Assign once. It sorts all colors into channels and, where it can, keeps colors that sit next to each other (grain, borders, scratches) apart. These tools sort them again:
+Opening a texture runs Auto Assign once. It sorts all colors into channels and, where it can, keeps colors that sit next to each other (grain, borders, scratches) apart. These tools sort them again:
 
 - **Channels** (above the channel list): how many to create, 1 to 8. After you merge or split, it still shows the number for Auto Assign. The bar at the bottom shows how many there are now.
 - **Detail** (on the Color Map view): lower keeps more detail, higher keeps each channel's color closer to the original colors. 1.0 balances both.
@@ -246,7 +246,7 @@ Choose a folder and tick what you need. Your choices are remembered.
 | **Color list** (`.txt`) | the color code for each material parameter |
 | **Color data** (`.json`) | everything about the channels, for scripts |
 
-You can rename each file. Your names are kept while the same texture is open. The app never overwrites the texture you imported, and asks before it replaces a file whose name you changed. With the default names, exporting again simply replaces the old files.
+You can rename each file. Your names are kept while the same texture is open. The app never overwrites the texture you opened, and asks before it replaces a file whose name you changed. With the default names, exporting again simply replaces the old files.
 
 The image types are PNG, TGA, BMP and TIFF, all lossless. JPG isn't offered because it blurs the edges between channels into wrong mask colors. BMP can't store alpha.
 
@@ -258,15 +258,23 @@ The image types are PNG, TGA, BMP and TIFF, all lossless. JPG isn't offered beca
 
 ## Saving your work
 
-**Save project** (**Ctrl+S**) stores your channels, their order, colors and alpha settings in a small `.cmproj.json` file. It doesn't contain the texture.
+**Save project** (**Ctrl+S**) stores the texture together with your channels, their order, colors and alpha settings in one `.cmap` file. The first save suggests the texture's name. **Save project as** (**Ctrl+Shift+S**) writes a copy under another name.
 
-To continue later, import the same texture and choose **File > Load project**. You can also load the project onto a *different* version of the texture: colors the project doesn't know go to the channel with the closest color.
+To continue later, open the `.cmap` with **Open** (**Ctrl+O**), or double-click it in Explorer. You can move or send it: it doesn't need the original texture.
 
-Exporting doesn't save the project. If you have unsaved changes, the app asks before you close it, import another image or update.
+**Use channels from a project** (File menu) applies a project's channels to the texture that's open, for example to a *different* version of it. Colors the project doesn't know go to the channel with the closest color. This also takes `.cmproj.json` projects from before version 1.0, which don't contain their texture.
+
+Exporting doesn't save the project. If you have unsaved changes, the app asks before you close it, open another file or update.
+
+### Opening projects with a double-click
+
+On its first start, the app asks whether Windows should open `.cmap` files with it. If you say yes, Explorer shows them with the app's icon and opens them with a double-click. It's set for your Windows user only and needs no administrator rights.
+
+Each start makes sure Windows uses the copy you started, so moving or updating the exe is fine. You can turn it on or off later in **Preferences**. Off removes the setting from Windows again.
 
 ## Preferences and updates
 
-**File > Preferences** (**Ctrl+,**) has the theme, text size, UI size, the format of color codes and the default export type. Changes show right away, and Cancel puts them back. This is the light theme:
+**File > Preferences** (**Ctrl+,**) has the theme, text size, UI size, the format of color codes, the default export type, and whether `.cmap` files open with the app. Changes show right away, and Cancel puts them back. This is the light theme:
 
 ![The editor in the light theme](images/editor_light.png)
 
@@ -278,7 +286,7 @@ The app looks for a new version when it starts and highlights **Update** if ther
 
 | Key | Action |
 |---|---|
-| Ctrl+O | Import image |
+| Ctrl+O | Open a texture or a project |
 | Ctrl+S | Save project |
 | Ctrl+Shift+S | Save project as |
 | Ctrl+E | Export |

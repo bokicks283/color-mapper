@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
     One-time developer setup: find (or install) Miniconda, then create/update
-    the "colormask" conda environment from environment.yml.
+    the "color-mapper" conda environment from environment.yml.
 
 .DESCRIPTION
     You only need this if you want to WORK ON the tool (edit code, run tests,
-    build the .exe). Just USING the tool only needs ColorMaskMapper.exe.
+    build the .exe). Just USING the tool only needs ColorMapper.exe.
 
     Steps:
       1. Locate conda.exe: first on PATH, then in the usual install folders.
@@ -84,5 +84,5 @@ Write-Host ""
 Write-Host "Done! Next steps:" -ForegroundColor Green
 Write-Host "  conda activate $EnvName      (if conda isn't on PATH, use the 'Anaconda Prompt')"
 Write-Host "  pytest                       run the tests"
-Write-Host "  colormask-mapper-gui         launch the editor (Qt)"
-Write-Host "  scripts\build_exe.ps1        build dist\ColorMaskMapper.exe"
+Write-Host "  color-mapper-gui         launch the editor (Qt)"
+Write-Host "  scripts\build_exe.ps1        build dist\ColorMapper.exe"

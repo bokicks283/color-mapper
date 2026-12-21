@@ -24,7 +24,7 @@ from PySide6.QtGui import (QColor, QHideEvent, QKeyEvent, QLinearGradient, QMous
 from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
 from .. import palette
-from ..core import NO_ALPHA_EDIT, AlphaEdit, ColorMaskProject
+from ..core import NO_ALPHA_EDIT, AlphaEdit, ColorMapProject
 from ..palette import ColorShift
 from . import theme
 from . import widgets as W
@@ -67,7 +67,7 @@ class ChannelBadges(QWidget):
         self.all_button.clicked.connect(lambda: self.allClicked.emit())
         self.dots: list[W.ColorDot] = []
 
-    def show_channels(self, project: ColorMaskProject, on: Sequence[int]) -> None:
+    def show_channels(self, project: ColorMapProject, on: Sequence[int]) -> None:
         """Show the badges, with the channels ``on`` lit. (Rebuilt each time:
         the channels can change while the window is open.)"""
         pal, m = theme.current()
@@ -439,7 +439,7 @@ class AlphaPanel(QWidget):
     rounded panel that closes when you click elsewhere.
 
     The signals carry only what was changed, e.g. ``{"strength": 50}``, as
-    keyword arguments of ``ColorMaskProject.set_alpha_edit``. That way the
+    keyword arguments of ``ColorMapProject.set_alpha_edit``. That way the
     channels keep their own values for the rest.
     """
 
@@ -488,7 +488,7 @@ class AlphaPanel(QWidget):
             s.setValue(s.value())
         self.setMinimumWidth(m.px(330))
 
-    def show_edits(self, project: ColorMaskProject, on: Sequence[int]) -> None:
+    def show_edits(self, project: ColorMapProject, on: Sequence[int]) -> None:
         """Show the values of the channels ``on``, and light their badges."""
         self.badges.show_channels(project, on)
         edits = [project.alpha_edits[g] for g in on] or [NO_ALPHA_EDIT]

@@ -12,7 +12,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from conftest import TWELVE, make_stripes
-from colormask_mapper.ui.main_window import change_text
+from color_mapper.ui.main_window import change_text
 from test_ui_round3 import NONE, SHIFT, open_image, wait_idle, win  # noqa: F401
 from test_ui_round3b import half_clear, mouse
 
@@ -59,7 +59,7 @@ def test_status_pills(win):
     f = p.fidelity_report()
     texts = [pill.text() for pill in bar.pills if not pill.isHidden()]
     assert texts[1:] == ["72\u00d710, 720 pixels, 12 colors, 8 channels",
-                         f"Detail kept {f['edges_kept']:.1%}",
+                         f"Detail kept {f['detail_kept']:.1%}",
                          f"Contrast {change_text(f['contrast_kept'] - 1)}",
                          f"Color error \u0394E {f['mean_delta_e']:.2f}, worst 5%: {f['p95_delta_e']:.2f}+"]
     assert [bool(pill.toolTip()) for pill in bar.pills] == [True, False] + [True] * 3
@@ -201,7 +201,7 @@ def test_dragging_tabs_moves_the_views(win, qtbot):
     drag_tab(win, "Reconstruction", win.tabs.width())     # to the far right, past one that's off
     assert win.tabs.order == ["Original", "Color Map", "Alpha", "Reconstruction"]
     assert not win.undo_stack and not win.is_unsaved()
-    from colormask_mapper.ui.main_window import MainWindow
+    from color_mapper.ui.main_window import MainWindow
     again = MainWindow(win.prefs, check_updates=False)    # "restart"
     qtbot.addWidget(again)
     assert again.tabs.order == win.tabs.order
@@ -227,7 +227,7 @@ def test_tab_drag_line_esc_and_click(win):
 
 
 def test_broken_tab_order_is_repaired(qtbot):
-    from colormask_mapper.ui.toolbar import TabBar
+    from color_mapper.ui.toolbar import TabBar
     bar = TabBar({"A": "a", "B": "b", "C": "c"}, ["C", "nonsense", "C", ""])
     qtbot.addWidget(bar)
     assert bar.order == ["C", "A", "B"]

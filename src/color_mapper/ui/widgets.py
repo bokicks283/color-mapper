@@ -22,13 +22,14 @@ Qt basics used throughout
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from functools import lru_cache
 
 import numpy as np
 from PySide6.QtCore import (QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt,
                             Signal)
-from PySide6.QtGui import (QColor, QEnterEvent, QFont, QFontMetrics, QIcon, QImage, QMouseEvent, QPainter, QPaintEvent,
+from PySide6.QtGui import (QColor, QGuiApplication, QEnterEvent, QFont, QFontMetrics, QIcon, QImage, QMouseEvent, QPainter, QPaintEvent,
                            QPainterPath, QPen, QPixmap, QResizeEvent)
 from PySide6.QtWidgets import (QAbstractScrollArea, QCheckBox, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
                                QLayout, QLayoutItem, QMenu, QPushButton, QScrollArea, QSizePolicy,
@@ -36,6 +37,16 @@ from PySide6.QtWidgets import (QAbstractScrollArea, QCheckBox, QFrame, QGraphics
 
 from . import theme
 from .theme import FONT_UI, Metrics
+
+
+@contextmanager
+def busy_cursor() -> Iterator[None]:
+    """Show the busy cursor while the ``with`` block runs."""
+    QGuiApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
+    try:
+        yield
+    finally:
+        QGuiApplication.restoreOverrideCursor()
 
 
 def restyle(widget: QWidget) -> None:

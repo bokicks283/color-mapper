@@ -1,6 +1,25 @@
 # Changelog
 
-Versions follow [Semantic Versioning](https://semver.org), MAJOR.MINOR.PATCH: the last number goes up for fixes, the middle one for new features. Until 1.0.0, the middle number also goes up for changes that break something, listed under **Breaking**.
+Versions follow [Semantic Versioning](https://semver.org), MAJOR.MINOR.PATCH: the last number goes up for fixes, the middle one for new features, the first one for changes that break something, listed under **Breaking**. Before 1.0.0, the middle number also went up for breaking changes.
+
+## 1.0.0 (2026-12-21)
+
+From this version on, projects, exported files, the command line and the release files stay compatible until 2.0.
+
+### Breaking
+- **New name: Color Mapper** (was ColorMask Mapper). The exe is `ColorMapper.exe`, the commands are `color-mapper` and `color-mapper-gui`, and the repository is `bokicks283/color-mapper`. Older copies update to it, and your preferences are taken over.
+- **Projects are `.cmap` files** that contain the texture, so a project opens on its own, on any PC. The command line writes `crate.cmap` instead of `crate.cmproj.json`. Old `.cmproj.json` projects work with **File > Use channels from a project** and `--mapping`. Version 0.4 and older can't open `.cmap` files.
+- **Renamed fields:** `groups` → `channels` in projects, `settings.k` → `settings.channel_count`, and `fidelity.edges_kept` → `fidelity.detail_kept` in `_colors.json`. `settings.ignore_alpha` is no longer written. The old names are still read. Projects and `_colors.json` have a `format` number.
+
+### New
+- **Open projects with a double-click.** The app asks once whether Windows should open `.cmap` files with it; Preferences can turn it on and off.
+- **File > Open** opens textures and projects.
+- **App icon**, in the title bar, the taskbar, and on `.cmap` files.
+- **Error log:** unexpected errors show a message and go into `error.log`, to attach to an issue.
+
+### Changed
+- The scrollbar of the color window has its own track and is always visible.
+- Tests and the type check run on GitHub for every pull request.
 
 ## 0.4.0 (2026-12-20)
 

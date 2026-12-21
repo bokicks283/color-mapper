@@ -1,0 +1,31 @@
+# Runs the tests and the type check on GitHub, for every pull request and
+# every push to main. A pull request shows the result as a check: merge only
+# when it's green. (Free for public repositories.)
+#
+# It uses plain pip instead of the conda setup from scripts/setup_dev.ps1:
+# quicker to install, and the same libraries as pyproject.toml lists.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    # Windows, like the exe: the updater, the registry and the file paths
+    # behave as they do for people using the app.
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Tests
+        run: python -m pytest -q
+      - name: Type check
+        run: python -m pyright

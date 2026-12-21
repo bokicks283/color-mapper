@@ -7,14 +7,15 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from colormask_mapper import palette
-from colormask_mapper.core import AlphaEdit, ColorMaskProject, Settings
+from color_mapper import palette
+from color_mapper.core import AlphaEdit, ColorMapProject, Settings
+from color_mapper.core import read_project
 from conftest import TWELVE, make_stripes
 
 
 @pytest.fixture
 def proj(twelve_color_image):
-    p = ColorMaskProject(twelve_color_image, source_path="stripes.png")
+    p = ColorMapProject(twelve_color_image, source_path="stripes.png")
     p.auto_group()
     return p
 
@@ -25,7 +26,7 @@ def noisy():
     rng = np.random.default_rng(1)
     base = np.array([(180, 60, 50), (60, 150, 70), (70, 80, 190)])
     img = base[rng.integers(0, 3, (64, 64))] + rng.integers(-12, 13, (64, 64, 3))
-    p = ColorMaskProject(Image.fromarray(img.astype(np.uint8), "RGB"), Settings(k=3))
+    p = ColorMapProject(Image.fromarray(img.astype(np.uint8), "RGB"), Settings(k=3))
     p.auto_group()
     return p
 
@@ -99,7 +100,7 @@ def test_colors_in_box(proj):
 def test_box_skips_transparent_pixels():
     alpha = np.full((10, 72), 255, np.uint8)
     alpha[:, :6] = 0
-    p = ColorMaskProject(make_stripes(TWELVE, alpha=alpha))
+    p = ColorMapProject(make_stripes(TWELVE, alpha=alpha))
     first, second = p.color_index_of(TWELVE[0]), p.color_index_of(TWELVE[1])
     assert p.colors_in_box(0, 0, 11, 9).tolist() == [second]
     assert p.colors_in_box(0, 0, 3, 3).tolist() == [first]      # nothing else there
@@ -167,14 +168,15 @@ def test_undo_restores_colors_and_alpha_but_not_the_file_type(proj):
 def test_project_file_keeps_picked_colors_and_old_files_load(proj, tmp_path, twelve_color_image):
     proj.set_output_color(2, (10, 200, 30))
     proj.set_alpha_edit(strength=80)
-    path = tmp_path / "a.cmproj.json"
+    path = tmp_path / "a.cmap"
     proj.save_project(path)
-    again = ColorMaskProject(twelve_color_image)
+    again = ColorMapProject(twelve_color_image)
     again.apply_project(path)
     assert again.output_rgb(2) == (10, 200, 30) and not again.is_color_edited(0)
     assert again.alpha_edits == [AlphaEdit(80)] * again.num_groups
 
-    old = json.loads(path.read_text(encoding="utf-8"))      # as written by v0.2.0
+    old = read_project(path)                                # as written by v0.2.0
+    old["groups"] = old.pop("channels")
     for grp in old["groups"]:
         del grp["output_hex"], grp["original_hex"], grp["alpha_edits"]
     again.apply_project(old)
@@ -196,7 +198,7 @@ def test_color_shift():
 
 def alpha_project():
     alpha = np.tile(np.repeat(np.array([0, 64, 128, 255], np.uint8), 18), (10, 1))
-    p = ColorMaskProject(make_stripes(TWELVE, alpha=alpha))
+    p = ColorMapProject(make_stripes(TWELVE, alpha=alpha))
     p.auto_group()
     return p
 

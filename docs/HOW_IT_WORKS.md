@@ -1,8 +1,8 @@
-# How ColorMask Mapper works
+# How Color Mapper works
 
 A guided tour of the ideas behind the code, for anyone who wants to understand or change it. Every section names the file and function it explains. For a map of the modules, see [Architecture](ARCHITECTURE.md); for using the app, see the [User guide](USER_GUIDE.md).
 
-> **Channels vs. groups.** The app and its docs say **channel** for "a set of colors that share one mask color". The code says **group** (`labels`, `group_slot`, `merge_groups`...) and so do project files (the `"groups"` key). Renaming the code would gain nothing and break every saved `.cmproj.json`, so the old word stays inside, and *slot* still means one of the 8 mask colors (R, G, B, C, M, Y, W, K).
+> **Channels vs. groups.** The app and its docs say **channel** for "a set of colors that share one mask color". The code says **group** (`labels`, `group_slot`, `merge_groups`...), and so did project files before 1.0 (the `"groups"` key, now `"channels"`). Renaming the code would gain nothing, so the old word stays inside, and *slot* still means one of the 8 mask colors (R, G, B, C, M, Y, W, K).
 
 ---
 
@@ -56,7 +56,7 @@ Numpy note: every function takes arrays of *any* shape ending in 3. `lin @ M.T` 
 
 ---
 
-## 3. Unique colors and the inverse index (`core.py`, `ColorMaskProject.__init__`)
+## 3. Unique colors and the inverse index (`core.py`, `ColorMapProject.__init__`)
 
 A 2048² texture has 4.2 million pixels but maybe 20,000 distinct colors. So the tool:
 
@@ -241,6 +241,11 @@ The window keeps two stacks. Undo pushes the current state on the redo stack and
   - `apply_project()` re-applies it, matching exact colors with a binary search (`np.searchsorted` on the packed integers).
   - Colors that aren't in the saved mapping go to the group of the nearest saved color in Lab.
   - That's how one hand-tuned mapping can batch-process texture variants.
+- **The `.cmap` container** (`save_project`, `open_project`, `read_project`): a ZIP with `project.json` and the texture's own bytes under `texture/`. ZIP is what `.docx` and `.jar` files are too: Python's `zipfile` reads and writes it, and anyone can look inside.
+  - PNG, JPG and WEBP are already compressed, so they're *stored*; TGA, BMP and TIFF are *deflated*.
+  - `TextureFile` remembers where the bytes came from, with the file's size and modification time. On save they're read again; if the file changed meanwhile, the app's own pixels go in as a PNG instead, so the project always matches what you edited.
+  - Saving writes to `name.cmap.tmp` and then renames it over the old file (`os.replace`). A crash halfway leaves the old project intact.
+  - `"format": 1` is checked first (`check_format`). Old names (`groups`, `k`, `ignore_alpha`) are translated when reading, in `apply_project` and `Settings.from_dict`.
 
 ---
 
@@ -267,7 +272,7 @@ The window keeps two stacks. Undo pushes the current state on the redo stack and
 
 ## 9. Packaging and updates
 
-- **`pyproject.toml`**: the package metadata. `dependencies` = runtime only; the `[dev]` extra = pytest + PyInstaller. `project.scripts` / `gui-scripts` create the `colormask-mapper` commands on `pip install`.
+- **`pyproject.toml`**: the package metadata. `dependencies` = runtime only; the `[dev]` extra = pytest + PyInstaller. `project.scripts` / `gui-scripts` create the `color-mapper` commands on `pip install`.
 - **`environment.yml`**: the conda dev env. numpy is pinned to **OpenBLAS** instead of Intel MKL. MKL makes the exe ~600 MB bigger, and its DLLs fail to load unless the env is activated.
 - **`scripts/_conda.ps1`**: finds conda and does the PATH part of `conda activate` (`Enable-EnvPath`). Without it, PyInstaller can't find conda's DLLs (`<env>\Library\bin`) and the exe fails with *"DLL load failed"*.
 - **`scripts/build_exe.ps1`**: a PyInstaller one-file **windowed** build. It bundles the fonts (`--add-data`) and excludes dev modules and tkinter.
@@ -276,10 +281,10 @@ The window keeps two stacks. Undo pushes the current state on the redo stack and
 ### Replacing a program while it runs (`updater.py`)
 Windows doesn't let anyone overwrite or delete a running exe, but it does allow *renaming* it. So an update goes like this:
 
-1. Download the new exe next to the old one, as `ColorMaskMapper.new.exe`.
+1. Download the new exe next to the old one, as `ColorMapper.new.exe`.
 2. Compare its **SHA-256 checksum** with the one in the release. A checksum is a fingerprint of the file: if one byte is different, so is the checksum, and the download is thrown away.
 3. Start the new exe once with `--version`, to see that it runs at all.
-4. Rename the running exe to `ColorMaskMapper.old.exe`, and the new one to the real name. If the second rename fails, the first is undone, so there's always a working program.
+4. Rename the running exe to `ColorMapper.old.exe`, and the new one to the real name. If the second rename fails, the first is undone, so there's always a working program.
 5. Start the new version and quit. The new version deletes the `.old.exe`.
 
 The checksum protects against broken downloads. It comes from the same release as the exe, so it can't protect against someone who controls the GitHub account.

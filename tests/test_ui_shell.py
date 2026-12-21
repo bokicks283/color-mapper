@@ -10,11 +10,11 @@ import sys
 import pytest
 from PySide6.QtCore import QSettings
 
-from colormask_mapper import __main__ as entry
-from colormask_mapper.core import ColorMaskProject, Settings
-from colormask_mapper.ui import theme
-from colormask_mapper.ui.app import load_fonts, make_app
-from colormask_mapper.ui.preferences import Prefs
+from color_mapper import __main__ as entry
+from color_mapper.core import ColorMapProject, Settings
+from color_mapper.ui import theme
+from color_mapper.ui.app import load_fonts, make_app
+from color_mapper.ui.preferences import Prefs
 from conftest import TWELVE, make_stripes
 
 
@@ -32,7 +32,7 @@ def prefs(tmp_path):
 
 @pytest.fixture
 def window(qtbot, prefs):
-    from colormask_mapper.ui.main_window import MainWindow
+    from color_mapper.ui.main_window import MainWindow
     w = MainWindow(prefs, check_updates=False)
     qtbot.addWidget(w)
     return w
@@ -75,7 +75,7 @@ def test_prefs_round_trip(tmp_path):
 def test_window_shell(window):
     assert [b.text() for b in window.tab_buttons.values()] == \
         ["Original", "Color Map", "Reconstruction", "Alpha"]
-    assert "Import an image" in window.status.text()
+    assert "Open a texture" in window.status.text()
 
 
 def test_last_tab_cannot_be_switched_off(window):
@@ -104,7 +104,7 @@ def test_open_image_shows_fidelity(window, tmp_path, prefs, qtbot):
 
 
 def test_update_found_highlights_the_update_pill(window):
-    from colormask_mapper.updater import UpdateInfo
+    from color_mapper.updater import UpdateInfo
     window._on_update_result((UpdateInfo("9.9.9", "https://example.invalid", ""), True))
     assert window.update_pill.property("attention") is True
 
@@ -132,7 +132,7 @@ def test_ancestor_pids_finds_our_parent():
 # ---------------------------------------------------------------------------
 
 def test_edge_zones():
-    from colormask_mapper.ui import titlebar as T
+    from color_mapper.ui import titlebar as T
     def at(x, y):
         return T.edge_zone(x, y, 800, 600, 8)
     assert (at(0, 0), at(799, 0), at(0, 599), at(799, 599)) == (
@@ -143,7 +143,7 @@ def test_edge_zones():
 
 
 def test_title_bar_zones(window, qtbot):
-    from colormask_mapper.ui import titlebar as T
+    from color_mapper.ui import titlebar as T
     bar = window.title_bar
     for b in bar.buttons:
         b.show()                      # hidden offscreen, where the system frame is used
@@ -190,7 +190,7 @@ def test_menus_have_rounded_corners_on_every_side(window):
 
 
 def test_dropdown_keeps_and_reports_its_choice(qtbot):
-    from colormask_mapper.ui.widgets import PillSelect
+    from color_mapper.ui.widgets import PillSelect
     box = PillSelect(["PNG", "TGA"], "TGA")
     qtbot.addWidget(box)
     seen = []
@@ -202,9 +202,9 @@ def test_dropdown_keeps_and_reports_its_choice(qtbot):
 
 
 def test_every_dialog_uses_our_frame(window, prefs, qtbot):
-    from colormask_mapper.ui.dialogs import AppDialog, ExportDialog, MessageDialog
-    from colormask_mapper.ui.preferences import PreferencesDialog
-    project = ColorMaskProject(make_stripes(TWELVE), Settings())
+    from color_mapper.ui.dialogs import AppDialog, ExportDialog, MessageDialog
+    from color_mapper.ui.preferences import PreferencesDialog
+    project = ColorMapProject(make_stripes(TWELVE), Settings())
     for dlg in (ExportDialog(project, "x", {"mask"}, parent=window), MessageDialog("Hi", "Text", ["OK"], window),
                 PreferencesDialog(prefs, window.apply_preferences, window)):
         assert isinstance(dlg, AppDialog)
@@ -216,7 +216,7 @@ def test_every_dialog_uses_our_frame(window, prefs, qtbot):
 
 def test_message_reports_the_button_picked(window):
     from PySide6.QtWidgets import QPushButton
-    from colormask_mapper.ui.dialogs import MessageDialog
+    from color_mapper.ui.dialogs import MessageDialog
     dlg = MessageDialog("Save?", "Save first?", ["Cancel", "Don't save", "Save"], window)
     buttons = {b.text(): b for b in dlg.findChildren(QPushButton)}
     buttons["Don't save"].click()
@@ -224,7 +224,7 @@ def test_message_reports_the_button_picked(window):
 
 
 def test_preferences_cancel_restores(window, prefs):
-    from colormask_mapper.ui.preferences import PreferencesDialog
+    from color_mapper.ui.preferences import PreferencesDialog
     dlg = PreferencesDialog(prefs, window.apply_preferences, window)
     dlg.theme_box.setCurrentText("Light")
     dlg.font_box.plus.click()

@@ -1,4 +1,4 @@
-"""``python -m colormask_mapper.ui [image]`` opens the Qt editor."""
+"""``python -m color_mapper.ui [image]`` opens the Qt editor."""
 
 import sys
 

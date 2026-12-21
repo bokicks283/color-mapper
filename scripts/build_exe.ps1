@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Build dist\ColorMaskMapper.exe: one file, no Python needed to run it.
+    Build dist\ColorMapper.exe: one file, no Python needed to run it.
 
 .DESCRIPTION
     PyInstaller analyses which modules our code imports, collects them plus a
@@ -36,12 +36,16 @@ try {
         "--windowed",             # a GUI program: no terminal window on double-click.
                                   # With arguments, __main__.py attaches to the
                                   # terminal that started it, so CLI output still shows.
-        "--name", "ColorMaskMapper",
-        "--paths", "src",         # where to find the colormask_mapper package
+        "--name", "ColorMapper",
+        # The exe's own icon in Explorer and the taskbar (scripts\make_icon.py).
+        "--icon", "$RepoRoot\src\color_mapper\ui\icons\app.ico",
+        "--paths", "src",         # where to find the color_mapper package
         # The bundled fonts (Roboto, Reem Kufi + their licenses). Format:
         # "<source folder>;<folder inside the exe>".
         # (absolute path: with --specpath, relative paths would start in build\)
-        "--add-data", "$RepoRoot\src\colormask_mapper\ui\fonts;colormask_mapper\ui\fonts",
+        "--add-data", "$RepoRoot\src\color_mapper\ui\fonts;color_mapper\ui\fonts",
+        # The same icon for the windows (app.py loads it).
+        "--add-data", "$RepoRoot\src\color_mapper\ui\icons;color_mapper\ui\icons",
         # Dev-only packages must never end up in the shipped exe:
         "--exclude-module", "pytest",
         "--exclude-module", "_pytest",
@@ -56,7 +60,7 @@ try {
     & $py @pyiArgs            # "splatting": passes the array as separate arguments
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed with exit code $LASTEXITCODE" }
 
-    $exe = Join-Path (Resolve-Path $DistPath) "ColorMaskMapper.exe"
+    $exe = Join-Path (Resolve-Path $DistPath) "ColorMapper.exe"
     $sizeMb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
     Write-Host ""
     Write-Host "Built $exe ($sizeMb MB)" -ForegroundColor Green

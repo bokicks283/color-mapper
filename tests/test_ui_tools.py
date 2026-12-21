@@ -9,11 +9,12 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QFileDialog
 
-from colormask_mapper import palette
-from colormask_mapper.ui import main_window
-from colormask_mapper.ui.color_tools import ColorPicker
-from colormask_mapper.ui.dialogs import ExportDialog
-from colormask_mapper.ui.render import DIM
+from color_mapper import palette
+from color_mapper.ui import main_window
+from color_mapper.ui.color_tools import ColorPicker
+from color_mapper.ui.dialogs import ExportDialog
+from color_mapper.ui.render import DIM
+from color_mapper.core import read_project
 from conftest import TWELVE, make_stripes
 from test_ui_selection import click_pixel, open_window, stripe, wait_idle
 
@@ -227,19 +228,22 @@ def test_save_and_load_project(win, tmp_path, monkeypatch, qtbot):
     win.project.set_output_color(0, (9, 8, 7))
     assert win.is_unsaved()
     assert win.save_project()
-    saved = tmp_path / "mine.cmproj.json"
+    saved = tmp_path / "mine.cmap"
     assert saved.exists() and not win.is_unsaved()
     labels = win.project.labels.copy()
     win.auto_assign()
     wait_idle(qtbot, win)
     assert win.is_unsaved()
-    win.load_project(saved)
+    win.load_project(saved)                               # its channels, as one edit
     assert np.array_equal(win.project.labels, labels) and win.project.output_rgb(0) == (9, 8, 7)
-    assert not win.is_unsaved()
+    assert not win.is_unsaved()                           # (it's the saved state again)
+    win.undo()
+    assert win.is_unsaved()
+    win.redo()
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_a, **_k: pytest.fail("asked again"))
     win._merge([0, 1])
     assert win.save_project()                             # Ctrl+S: same file, no question
-    assert len(json.loads(saved.read_text())["groups"]) == win.project.num_groups
+    assert len(read_project(saved)["channels"]) == win.project.num_groups
 
 
 def test_broken_project_file_changes_nothing(win, tmp_path, monkeypatch):
@@ -292,8 +296,8 @@ def test_importing_another_image_asks_first(win, tmp_path, monkeypatch, qtbot):
 
 @pytest.mark.parametrize("problem", ["", "The download is damaged."])
 def test_update_dialog(win, qtbot, tmp_path, monkeypatch, problem):
-    from colormask_mapper import updater
-    from colormask_mapper.ui.update_dialog import UpdateDialog
+    from color_mapper import updater
+    from color_mapper.ui.update_dialog import UpdateDialog
     exe, steps = tmp_path / "app.exe", []
 
     def download(info, target, progress):
@@ -314,8 +318,8 @@ def test_update_dialog(win, qtbot, tmp_path, monkeypatch, problem):
 
 def test_update_dialog_cancel(win, qtbot, tmp_path, monkeypatch):
     import time
-    from colormask_mapper import updater
-    from colormask_mapper.ui.update_dialog import UpdateDialog
+    from color_mapper import updater
+    from color_mapper.ui.update_dialog import UpdateDialog
 
     def download(info, target, progress):
         while progress(1, 2):
@@ -330,7 +334,7 @@ def test_update_dialog_cancel(win, qtbot, tmp_path, monkeypatch):
 
 
 def test_running_from_source_offers_the_download_page(win, monkeypatch):
-    from colormask_mapper.updater import UpdateInfo
+    from color_mapper.updater import UpdateInfo
     asked, opened = [], []
     monkeypatch.setattr(main_window, "choose", lambda _w, _t, text, _b: asked.append(text) or "Open page")
     monkeypatch.setattr(main_window.webbrowser, "open", opened.append)

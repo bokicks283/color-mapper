@@ -7,11 +7,11 @@ from PySide6.QtCore import QPoint, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QApplication, QLabel, QToolTip
 
-from colormask_mapper import palette
-from colormask_mapper.ui import theme
-from colormask_mapper.ui import widgets as W
-from colormask_mapper.ui.channel_panel import all_badge_icon
-from colormask_mapper.ui.color_tools import ColorPicker
+from color_mapper import palette
+from color_mapper.ui import theme
+from color_mapper.ui import widgets as W
+from color_mapper.ui.channel_panel import all_badge_icon
+from color_mapper.ui.color_tools import ColorPicker
 from test_ui_round3 import NONE, open_image, pixels, wait_idle, win  # noqa: F401
 
 LONG = "A long explanation that\nhas its own line breaks,\nthree lines of them."

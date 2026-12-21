@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QMenu, QScroll
                                QVBoxLayout, QWidget)
 
 from .. import palette
-from ..core import MAX_GROUPS, ColorMaskProject
+from ..core import MAX_GROUPS, ColorMapProject
 from . import theme
 from . import widgets as W
 from .selection import Selection
@@ -85,7 +85,7 @@ def readable_text(color: QColor) -> str:
     return "#202020" if lum > 150 else "#ececec"
 
 
-def swatch_info(p: ColorMaskProject, idx: np.ndarray) -> tuple[str, str, int]:
+def swatch_info(p: ColorMapProject, idx: np.ndarray) -> tuple[str, str, int]:
     """For one or more original colors: their code (or how many there are),
     their alpha as text ("" if solid), and the average alpha (0-255)."""
     alpha, text = 255, ""
@@ -348,7 +348,7 @@ class ChannelPanel(QScrollArea):
         self._scroll_timer.setInterval(25)
         self._scroll_timer.timeout.connect(self._auto_scroll)
         self.preview = W.SwatchPreview(metrics, pal.button, pal.button_text)
-        self._project: ColorMaskProject | None = None
+        self._project: ColorMapProject | None = None
         self._selection = Selection()
 
     def needed_width(self) -> int:
@@ -364,7 +364,7 @@ class ChannelPanel(QScrollArea):
 
     # -- building -----------------------------------------------------------
 
-    def show_project(self, project: ColorMaskProject | None, selection: Selection) -> None:
+    def show_project(self, project: ColorMapProject | None, selection: Selection) -> None:
         """Rebuild the rows from the project (cheap: a few dozen widgets)."""
         self._end_drag()
         self._project = project
@@ -403,7 +403,7 @@ class ChannelPanel(QScrollArea):
                 for dot, idx in card.swatches:
                     dot.set_alpha(p.alpha_of(idx)[0])
 
-    def _make_row(self, project: ColorMaskProject, info) -> tuple[QWidget, tuple[ChannelCard, HexCard]]:
+    def _make_row(self, project: ColorMapProject, info) -> tuple[QWidget, tuple[ChannelCard, HexCard]]:
         m, g = self.m, info.index
         row = QWidget()
         lay = QHBoxLayout(row)
@@ -631,7 +631,7 @@ class ChannelPanel(QScrollArea):
                       lambda dst: self.moveColorsRequested.emit(idx, dst)).show_below(anchor)
 
 
-def move_menu(parent: QWidget, project: ColorMaskProject, idx: np.ndarray,
+def move_menu(parent: QWidget, project: ColorMapProject, idx: np.ndarray,
               move: Callable[[int], None]) -> W.RoundMenu:
     """The "Move ... to:" menu for some colors. Calls ``move(channel)`` with
     the channel picked, or -1 for a new one."""

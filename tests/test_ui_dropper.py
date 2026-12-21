@@ -8,7 +8,7 @@ from PySide6.QtGui import QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from colormask_mapper.ui.color_tools import ColorPicker
+from color_mapper.ui.color_tools import ColorPicker
 from conftest import TWELVE, make_stripes
 from test_ui_round3 import NONE, open_image, wait_idle, win  # noqa: F401
 

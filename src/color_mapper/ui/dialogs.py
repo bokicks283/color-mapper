@@ -25,7 +25,7 @@ from PySide6.QtGui import QColor, QIcon, QKeyEvent, QMouseEvent, QPainter, QPain
 from PySide6.QtWidgets import (QDialog, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSizeGrip, QVBoxLayout, QWidget)
 
-from ..core import IMAGE_FORMATS, ColorMaskProject
+from ..core import IMAGE_FORMATS, ColorMapProject
 from . import theme
 from . import widgets as W
 from .titlebar import WindowButton
@@ -217,7 +217,7 @@ def form_grid(rows: list[tuple[str, QWidget | QHBoxLayout]]) -> QGridLayout:
     return grid
 
 
-# What can be exported: name -> (text, tooltip, the argument of ColorMaskProject.export).
+# What can be exported: name -> (text, tooltip, the argument of ColorMapProject.export).
 EXPORT_FILES: dict[str, tuple[str, str, str]] = {
     "mask": ("Color map", "The mask to import into Unreal", "save_mask"),
     "reconstruction": ("Reconstruction", "A picture of the final look", "save_reconstruction"),
@@ -236,7 +236,7 @@ class ExportDialog(AppDialog):
 
     copyRequested = Signal()             # "Copy all color codes"
 
-    def __init__(self, project: ColorMaskProject, folder: str, files: set[str],
+    def __init__(self, project: ColorMapProject, folder: str, files: set[str],
                  names: dict[str, str] | None = None, parent: QWidget | None = None):
         super().__init__("Export", parent)
         m = theme.current()[1]
@@ -370,7 +370,7 @@ class ExportDialog(AppDialog):
         return {name for name, t in self.toggles.items() if t.isChecked()}
 
     def options(self) -> dict:
-        """As keyword arguments of ``ColorMaskProject.export``."""
+        """As keyword arguments of ``ColorMapProject.export``."""
         files = self.files()
         chosen = {arg: name in files for name, (_text, _tip, arg) in EXPORT_FILES.items()}
         return {"out_dir": self.folder.text().strip(),

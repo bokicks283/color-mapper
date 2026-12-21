@@ -13,8 +13,8 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "colormask-mapper"
-# The version is NOT written here. It is read from src/colormask_mapper/__init__.py
+name = "color-mapper"
+# The version is NOT written here. It is read from src/color_mapper/__init__.py
 # (see [tool.setuptools.dynamic] below) so there is exactly one place to bump it.
 dynamic = ["version"]
 description = "Convert any texture into an 8-color RGBCMYWK material-ID mask (plus the original colors) for Unreal Engine color-map materials."
@@ -22,11 +22,13 @@ readme = "README.md"
 license = "MIT"            # SPDX license expression
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-authors = [{ name = "colormask-mapper contributors" }]
+authors = [{ name = "color-mapper contributors" }]
 keywords = ["unreal", "texture", "mask", "color-id", "gamedev", "palette"]
 classifiers = [
+    "Development Status :: 5 - Production/Stable",
     "Programming Language :: Python :: 3",
-    "Operating System :: OS Independent",
+    # The editor, the exe and the .cmap file type are made for Windows.
+    "Operating System :: Microsoft :: Windows",
     "Topic :: Multimedia :: Graphics",
 ]
 
@@ -53,20 +55,21 @@ dev = [
 ]
 
 [project.scripts]
-# "console_scripts": pip creates a small colormask-mapper.exe launcher in your
+# "console_scripts": pip creates a small color-mapper.exe launcher in your
 # environment's Scripts/ folder that calls cli.main(). Runs in a terminal.
-colormask-mapper = "colormask_mapper.cli:main"
+color-mapper = "color_mapper.cli:main"
 
 [project.gui-scripts]
 # "gui_scripts": same idea, but on Windows the launcher does NOT open a
 # console window, which is what you want for a GUI app.
-colormask-mapper-gui = "colormask_mapper.ui.app:main"
+color-mapper-gui = "color_mapper.ui.app:main"
 
 [project.urls]
-Homepage = "https://github.com/bokicks283/colormask-mapper"
+Homepage = "https://github.com/bokicks283/color-mapper"
+Issues = "https://github.com/bokicks283/color-mapper/issues"
 
 [tool.setuptools.dynamic]
-version = { attr = "colormask_mapper.__version__" }
+version = { attr = "color_mapper.__version__" }
 
 [tool.setuptools.packages.find]
 # "src layout": the package lives in src/, so tests/ and scripts/ can never be
@@ -75,8 +78,8 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 # Non-Python files that must be installed with the package: the editor's
-# bundled fonts and their licenses.
-colormask_mapper = ["ui/fonts/*.ttf", "ui/fonts/*.txt"]
+# bundled fonts and their licenses, and the app icon.
+color_mapper = ["ui/fonts/*.ttf", "ui/fonts/*.txt", "ui/icons/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

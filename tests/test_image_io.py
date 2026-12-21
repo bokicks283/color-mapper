@@ -17,8 +17,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from colormask_mapper import cli, core
-from colormask_mapper.core import IMAGE_FORMATS, ColorMaskProject, Settings, image_to_rgba8
+from color_mapper import cli, core
+from color_mapper.core import IMAGE_FORMATS, ColorMapProject, Settings, image_to_rgba8
 from conftest import TWELVE, make_stripes
 
 
@@ -46,7 +46,7 @@ def test_16bit_grayscale_is_scaled_not_clipped():
 def test_16bit_png_file_loads_scaled(tmp_path):
     values = np.full((4, 4), 257 * 200, dtype=np.uint16)
     Image.fromarray(values).save(tmp_path / "gray16.png")
-    proj = ColorMaskProject.from_file(tmp_path / "gray16.png")
+    proj = ColorMapProject.from_file(tmp_path / "gray16.png")
     assert [tuple(c) for c in proj.colors] == [(200, 200, 200)]
 
 
@@ -59,7 +59,7 @@ def test_float_image_in_0_to_1_is_scaled():
 @pytest.mark.parametrize("mode", ["RGB", "L", "LA", "P", "CMYK", "1", "RGBA"])
 def test_common_modes_load(mode):
     img = make_stripes(TWELVE).convert(mode)
-    proj = ColorMaskProject(img)
+    proj = ColorMapProject(img)
     proj.auto_group()
     assert proj.rgba.shape == (10, 72, 4) and proj.rgba.dtype == np.uint8
     assert 1 <= proj.num_groups <= 8
@@ -85,20 +85,20 @@ def test_images_over_pillows_size_limit_still_open(tmp_path, monkeypatch):
     monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
     with pytest.raises(Image.DecompressionBombError):
         Image.open(tmp_path / "big.png")         # what plain Pillow does
-    proj = ColorMaskProject.from_file(tmp_path / "big.png")
+    proj = ColorMapProject.from_file(tmp_path / "big.png")
     assert (proj.width, proj.height) == (72, 10)
     assert Image.MAX_IMAGE_PIXELS == 10          # restored
 
 
 def test_empty_image_gives_clear_error():
     with pytest.raises(ValueError, match="empty"):
-        ColorMaskProject(Image.new("RGBA", (0, 0)))
+        ColorMapProject(Image.new("RGBA", (0, 0)))
 
 
 @pytest.mark.parametrize("size", [(1, 1), (1, 7), (9, 1)])
 def test_tiny_images_work_end_to_end(size, tmp_path):
     img = noisy_image(*size)
-    proj = ColorMaskProject(img)
+    proj = ColorMapProject(img)
     proj.auto_group()
     proj.fidelity_text()
     paths = proj.export(tmp_path)
@@ -106,9 +106,9 @@ def test_tiny_images_work_end_to_end(size, tmp_path):
 
 
 def test_fully_transparent_image_works(tmp_path):
-    proj = ColorMaskProject(noisy_image(alpha=0))
+    proj = ColorMapProject(noisy_image(alpha=0))
     proj.auto_group()
-    assert proj.fidelity_report()["edges_kept"] == 1.0     # nothing counted, nothing lost
+    assert proj.fidelity_report()["detail_kept"] == 1.0     # nothing counted, nothing lost
     proj.export(tmp_path)
 
 
@@ -118,9 +118,9 @@ def test_fully_transparent_image_works(tmp_path):
 
 def test_lookup_table_unique_matches_numpy_unique(monkeypatch):
     img = noisy_image()
-    simple = ColorMaskProject(img)
+    simple = ColorMapProject(img)
     monkeypatch.setattr(core, "LOOKUP_UNIQUE_MIN_PIXELS", 0)   # force the table
-    table = ColorMaskProject(img)
+    table = ColorMapProject(img)
     assert np.array_equal(simple.colors, table.colors)
     assert np.array_equal(simple.inverse, table.inverse)
     assert table.inverse.dtype == np.int32
@@ -131,13 +131,13 @@ def test_band_walk_matches_compact_pairs(monkeypatch):
     alpha = np.full((30, 40), 255, dtype=np.uint8)
     alpha[:5, :5] = 0
     img = noisy_image(alpha=alpha)
-    compact = ColorMaskProject(img)
+    compact = ColorMapProject(img)
     compact.auto_group(k=5)
 
     # Bands of a single row each, and no compact pair list.
     monkeypatch.setattr(core, "ROW_CHUNK_PIXELS", 1)
     monkeypatch.setattr(core, "COMPACT_PAIRS_MAX_COLORS", 0)
-    banded = ColorMaskProject(img)
+    banded = ColorMapProject(img)
     banded.auto_group(k=5)
 
     assert np.array_equal(compact.labels, banded.labels)
@@ -149,7 +149,7 @@ def test_band_walk_matches_compact_pairs(monkeypatch):
 def test_neighbor_pairs_cover_every_pair_once(monkeypatch):
     monkeypatch.setattr(core, "ROW_CHUNK_PIXELS", 3)   # bands smaller than a row
     img = make_stripes([(i * 20, 0, 0) for i in range(12)], stripe=1, height=5)
-    proj = ColorMaskProject(img)
+    proj = ColorMapProject(img)
     # 12 one-pixel stripes, 5 rows: 11 differing horizontal pairs per row,
     # and vertical pairs are all the same color.
     assert sum(len(a) for a, _ in proj._iter_neighbor_pairs()) == 11 * 5
@@ -171,7 +171,7 @@ def test_every_format_round_trips_exactly(fmt, transparent, tmp_path):
     if fmt == "bmp" and transparent:
         pytest.skip("BMP can't store alpha; covered by its own test")
     img = stripes_with_transparency() if transparent else make_stripes(TWELVE)
-    proj = ColorMaskProject(img, Settings(alpha_threshold=1))
+    proj = ColorMapProject(img, Settings(alpha_threshold=1))
     proj.auto_group()
     paths = proj.export(tmp_path, image_format=fmt, save_reconstruction=True)
     ext = IMAGE_FORMATS[fmt][0]
@@ -186,9 +186,9 @@ def test_every_format_round_trips_exactly(fmt, transparent, tmp_path):
 
 
 def test_tga_is_rgb_when_opaque_rgba_when_transparent(tmp_path):
-    opaque = ColorMaskProject(make_stripes(TWELVE))
+    opaque = ColorMapProject(make_stripes(TWELVE))
     opaque.auto_group()
-    see_through = ColorMaskProject(stripes_with_transparency())
+    see_through = ColorMapProject(stripes_with_transparency())
     see_through.auto_group()
     with Image.open(opaque.export(tmp_path / "a", image_format="tga")["mask"]) as im:
         assert (im.format, im.mode) == ("TGA", "RGB")
@@ -197,7 +197,7 @@ def test_tga_is_rgb_when_opaque_rgba_when_transparent(tmp_path):
 
 
 def test_tga_rle_is_lossless(tmp_path):
-    proj = ColorMaskProject(make_stripes(TWELVE))
+    proj = ColorMapProject(make_stripes(TWELVE))
     proj.auto_group()
     path = proj.export(tmp_path, image_format="tga", tga_rle=True)["mask"]
     with Image.open(path) as im:
@@ -206,7 +206,7 @@ def test_tga_rle_is_lossless(tmp_path):
 
 
 def test_bmp_with_transparency_refuses_and_writes_nothing(tmp_path):
-    proj = ColorMaskProject(stripes_with_transparency())
+    proj = ColorMapProject(stripes_with_transparency())
     proj.auto_group()
     with pytest.raises(ValueError, match="BMP can't store transparency"):
         proj.export(tmp_path / "out", image_format="bmp")
@@ -217,7 +217,7 @@ def test_bmp_with_transparency_refuses_and_writes_nothing(tmp_path):
 
 
 def test_unknown_format_is_rejected_and_settings_unchanged(tmp_path):
-    proj = ColorMaskProject(make_stripes(TWELVE))
+    proj = ColorMapProject(make_stripes(TWELVE))
     proj.auto_group()
     with pytest.raises(ValueError, match="image_format"):
         proj.export(tmp_path, image_format="jpg")
@@ -227,24 +227,24 @@ def test_unknown_format_is_rejected_and_settings_unchanged(tmp_path):
 
 
 def test_reports_name_the_mask_file_and_project_remembers_format(tmp_path):
-    proj = ColorMaskProject(make_stripes(TWELVE))
+    proj = ColorMapProject(make_stripes(TWELVE))
     proj.auto_group()
     paths = proj.export(tmp_path, image_format="TGA")      # case doesn't matter
     rep = json.loads(paths["colors_json"].read_text())
     assert rep["mask_file"] == "image_mask.tga"
     assert "Mask: image_mask.tga" in paths["colors_txt"].read_text()
 
-    again = ColorMaskProject(make_stripes(TWELVE))
+    again = ColorMapProject(make_stripes(TWELVE))
     again.apply_project(paths["project"])
     assert again.settings.image_format == "tga"
 
 
 def test_old_projects_default_to_png(tmp_path):
-    proj = ColorMaskProject(make_stripes(TWELVE))
+    proj = ColorMapProject(make_stripes(TWELVE))
     proj.auto_group()
     data = proj.project_dict()
     del data["settings"]["image_format"]             # as written by v0.2.0
-    again = ColorMaskProject(make_stripes(TWELVE))
+    again = ColorMapProject(make_stripes(TWELVE))
     again.apply_project(data)
     assert again.settings.image_format == "png"
 

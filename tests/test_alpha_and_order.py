@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from colormask_mapper import cli, palette
-from colormask_mapper.core import ColorMaskProject, Settings
+from color_mapper import cli, palette
+from color_mapper.core import read_project, ColorMapProject, Settings
 from conftest import TWELVE, make_stripes
 
 
@@ -18,8 +18,8 @@ def ramp() -> Image.Image:
     return make_stripes(TWELVE, height=32, alpha=alpha)
 
 
-def project(image=None, **settings) -> ColorMaskProject:
-    p = ColorMaskProject(image or make_stripes(TWELVE), Settings(**settings))
+def project(image=None, **settings) -> ColorMapProject:
+    p = ColorMapProject(image or make_stripes(TWELVE), Settings(**settings))
     p.auto_group()
     return p
 
@@ -55,18 +55,20 @@ def test_alpha_edits_survive_a_visit_to_another_mode():
 
 
 @pytest.mark.parametrize("mode, flag", [("ignore", True), ("data", False), ("transparency", False)])
-def test_files_keep_the_old_setting_too(tmp_path, mode, flag):
+def test_projects_of_0_2_still_load(tmp_path, mode, flag):
     p = project(ramp(), alpha_mode=mode)
-    saved = p.save_project(tmp_path / "p.cmproj.json") or tmp_path / "p.cmproj.json"
-    data = json.loads((tmp_path / "p.cmproj.json").read_text(encoding="utf-8"))
-    assert data["settings"]["ignore_alpha"] is flag and data["settings"]["alpha_mode"] == mode
+    p.save_project(tmp_path / "p.cmap")
+    data = read_project(tmp_path / "p.cmap")
+    assert data["settings"]["alpha_mode"] == mode and "ignore_alpha" not in data["settings"]
     del data["settings"]["alpha_mode"]                    # as version 0.2.0 wrote it
+    data["settings"]["ignore_alpha"] = flag
+    data["groups"] = data.pop("channels")
     for g in data["groups"]:
         del g["output_alpha"], g["position"]
     (tmp_path / "old.json").write_text(json.dumps(data), encoding="utf-8")
     q = project(ramp())
     q.apply_project(tmp_path / "old.json")
-    assert q.settings.alpha_mode == ("ignore" if flag else "transparency"), saved
+    assert q.settings.alpha_mode == ("ignore" if flag else "transparency")
     assert q.output_alpha == [255] * q.num_groups and q.order == list(range(q.num_groups))
 
 
@@ -176,7 +178,7 @@ def test_order_follows_edits(tmp_path):
 
 def test_export_with_own_names(tmp_path):
     make_stripes(TWELVE).save(tmp_path / "crate.png")
-    p = ColorMaskProject.from_file(tmp_path / "crate.png", Settings())
+    p = ColorMapProject.from_file(tmp_path / "crate.png", Settings())
     p.auto_group()
     paths = p.export(tmp_path, names={"mask": "T_Crate_ID"}, save_project=False)
     assert {f.name for f in paths.values()} == {"T_Crate_ID.png", "crate_colors.txt", "crate_colors.json"}
@@ -191,7 +193,7 @@ def test_export_with_own_names(tmp_path):
 ])
 def test_bad_export_names_write_nothing(tmp_path, names, problem):
     make_stripes(TWELVE).save(tmp_path / "crate.png")
-    p = ColorMaskProject.from_file(tmp_path / "crate.png", Settings())
+    p = ColorMapProject.from_file(tmp_path / "crate.png", Settings())
     p.auto_group()
     with pytest.raises(ValueError, match=problem):
         p.export(tmp_path, names=names, save_reconstruction=True)

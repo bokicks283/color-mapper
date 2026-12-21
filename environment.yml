@@ -3,14 +3,14 @@
 #
 # Create it once:     conda env create -f environment.yml
 # Update it later:    conda env update -f environment.yml --prune
-# Use it:             conda activate colormask
+# Use it:             conda activate color-mapper
 #
 # (scripts/setup_dev.ps1 does all of this for you, including finding or
 #  installing Miniconda.)
 #
 # Teammates who only USE the tool never need this: they run the .exe.
 # =============================================================================
-name: colormask
+name: color-mapper
 channels:
   - conda-forge
 dependencies:

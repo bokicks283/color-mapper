@@ -1,10 +1,10 @@
-"""cli.py - the command-line interface (`colormask-mapper ...`).
+"""cli.py - the command-line interface (`color-mapper ...`).
 
 How this fits in
 ----------------
-``pyproject.toml`` maps the ``colormask-mapper`` command to :func:`main`.
+``pyproject.toml`` maps the ``color-mapper`` command to :func:`main`.
 The .exe also lands here whenever it's started *with* arguments.
-All real work is done by :class:`core.ColorMaskProject`; this file only:
+All real work is done by :class:`core.ColorMapProject`; this file only:
 
 1. parses arguments (``argparse``),
 2. expands folders into image files,
@@ -13,12 +13,12 @@ All real work is done by :class:`core.ColorMaskProject`; this file only:
 
 Examples::
 
-    colormask-mapper crate.png
-    colormask-mapper crate.png -o out -k 6 --reconstruction
-    colormask-mapper textures/ --mapping crate.cmproj.json   # batch, same mapping
-    colormask-mapper sign.png --ignore-alpha
-    colormask-mapper planks.png --detail-balance 0.5        # favour grain/detail
-    colormask-mapper crate.png --format tga                 # crate_mask.tga
+    color-mapper crate.png
+    color-mapper crate.png -o out -k 6 --reconstruction
+    color-mapper textures/ --mapping crate.cmap          # batch, same channels
+    color-mapper sign.png --ignore-alpha
+    color-mapper planks.png --detail-balance 0.5        # favour grain/detail
+    color-mapper crate.png --format tga                 # crate_mask.tga
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 
 from . import APP_NAME, __version__, updater
-from .core import IMAGE_FORMATS, MAX_GROUPS, ColorMaskProject, Settings
+from .core import IMAGE_FORMATS, MAX_GROUPS, ColorMapProject, Settings
 
 IMAGE_EXTS = {".png", ".tga", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
 # Our own outputs, which must never be re-processed when a folder is batch-run.
@@ -38,10 +38,10 @@ OUTPUT_MARKERS = ("_mask.", "_reconstruction.")
 def build_parser() -> argparse.ArgumentParser:
     """Describe every option. argparse generates ``--help`` from this."""
     p = argparse.ArgumentParser(
-        prog="colormask-mapper",
+        prog="color-mapper",
         description=f"{APP_NAME}: convert textures into 8-color RGBCMYWK material-ID masks "
                     "and export each channel's color as hex.",
-        epilog="Run with no arguments (or use colormask-mapper-gui) to open the editor window.",
+        epilog="Run with no arguments (or use color-mapper-gui) to open the editor window.",
     )
     p.add_argument("inputs", nargs="*", type=Path,
                    help="image files and/or folders of images")
@@ -54,8 +54,9 @@ def build_parser() -> argparse.ArgumentParser:
     # Older name, kept so existing scripts keep working; hidden from --help.
     # (The code and project files still say "group": see HOW_IT_WORKS.md.)
     p.add_argument("--groups", type=int, dest="channels", help=argparse.SUPPRESS)
-    p.add_argument("--mapping", type=Path, metavar="PROJECT.cmproj.json",
-                   help="re-apply a mapping saved by the GUI instead of auto-assigning")
+    p.add_argument("--mapping", type=Path, metavar="PROJECT.cmap",
+                   help="use the channels of a saved project (.cmap, or .cmproj.json from "
+                        "before 1.0) instead of auto-assigning")
 
     # A "mutually exclusive group": argparse errors if both are given.
     alpha = p.add_mutually_exclusive_group()
@@ -80,7 +81,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reconstruction", action="store_true",
                    help="also save <name>_reconstruction.<ext> (preview of the final look)")
     p.add_argument("--no-project", action="store_true",
-                   help="don't write the <name>.cmproj.json project file")
+                   help="don't write the <name>.cmap project file")
     p.add_argument("--check-update", action="store_true",
                    help="check GitHub for a newer version and exit")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -156,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             # Give each image its own copy of the settings (the project may
             # change them, e.g. when a mapping file carries its own).
-            proj = ColorMaskProject.from_file(path, Settings(**vars(settings)))
+            proj = ColorMapProject.from_file(path, Settings(**vars(settings)))
             if args.mapping:
                 missing = proj.apply_project(args.mapping, apply_settings=False)
                 how = f"mapping applied ({missing} new colors matched to nearest)"

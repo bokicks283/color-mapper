@@ -8,7 +8,7 @@ For a texture called `crate.png`:
 | `crate_reconstruction.png` | the mask with the channels' colors |
 | `crate_colors.txt` | the colors, to read and paste |
 | `crate_colors.json` | the colors with all details, for scripts |
-| `crate.cmproj.json` | the project: your edits, to load again |
+| `crate.cmap` | the project: the texture and your edits, to open again |
 
 These are the default names. The editor lets you choose others; the command line always uses these.
 
@@ -34,7 +34,7 @@ Both images have the size of the original. The mask contains only the 8 exact ma
 ## `_colors.txt`
 
 ```
-ColorMask Mapper 0.3.0  -  source: crate.png  (512x512)
+Color Mapper 0.3.0  -  source: crate.png  (512x512)
 Mask: crate_mask.png
 Paste each hex into the matching material-instance parameter (color picker > Hex sRGB).
 Fidelity: detail kept 66.5%, contrast 79.1%, color error dE 2.61 (95% under 10.19)
@@ -50,7 +50,8 @@ It lists at most 16 original colors per channel. A color you changed has `(edite
 
 | Field | Content |
 |---|---|
-| `tool`, `version` | `colormask-mapper`, and the version that wrote the file |
+| `format` | the layout of the file, see [Compatibility](#compatibility) |
+| `tool`, `version` | `color-mapper`, and the version that wrote the file |
 | `source` | file name of the texture |
 | `size` | `[width, height]` |
 | `mask_file` | file name of the mask |
@@ -64,7 +65,7 @@ It lists at most 16 original colors per channel. A color you changed has `(edite
 |---|---|
 | `mean_delta_e` | average color error per pixel (Lab delta E) |
 | `p95_delta_e` | 95% of the pixels have an error below this |
-| `edges_kept` | share of differing neighbor pixels that still differ, 0 to 1 |
+| `detail_kept` | share of differing neighbor pixels that still differ, 0 to 1 |
 | `contrast_kept` | contrast between neighbor pixels, relative to the original (1 = same) |
 
 **Each entry of `slots`**
@@ -84,15 +85,27 @@ It lists at most 16 original colors per channel. A color you changed has `(edite
 | `pixels`, `coverage_percent` | how much of the image it covers, not counting transparent pixels |
 | `original_colors` | every original color in the channel, as `{"hex", "pixels"}` |
 
-## `.cmproj.json` (project)
+## `.cmap` (project)
+
+A `.cmap` file is a ZIP file, like a `.docx`. You can open a copy with any ZIP program to look inside. It holds two things:
+
+| Part | Content |
+|---|---|
+| `project.json` | the channels, their colors and the settings |
+| `texture/crate.png` | the texture you opened, byte for byte, so nothing is lost: 16-bit, alpha, everything |
+
+Only the texture's file name is stored, not its folder, so sending a `.cmap` to someone doesn't show your folder names. If the texture file changed on disk after you opened it, the project stores the pixels the app has as a PNG instead.
+
+**`project.json`**
 
 ```json
 {
- "tool": "colormask-mapper",
- "version": "0.3.0",
- "source": "C:\\Textures\\crate.png",
- "settings": { "k": 6, "alpha_threshold": 8, "seed": 0 },
- "groups": [
+ "format": 1,
+ "tool": "color-mapper",
+ "version": "1.0.0",
+ "texture": "crate.png",
+ "settings": { "channel_count": 6, "alpha_threshold": 8, "seed": 0 },
+ "channels": [
   {
    "slot": "R",
    "output_hex": null,
@@ -108,27 +121,24 @@ It lists at most 16 original colors per channel. A color you changed has `(edite
 
 (`settings` is shortened here.)
 
-- `groups` has one entry per channel, 1 to 8. "Group" is the older word for channel.
+- `channels` has one entry per channel, 1 to 8.
 - `colors` lists the channel's original colors. This is what decides which color belongs where.
 - `output_hex` is the color you picked for the channel, or `null` if you didn't change it.
 - `output_alpha` is the channel's opacity, 0 to 255.
 - `alpha_edits` is how the channel's transparency is changed, see [below](#alpha-edits).
 - `position` is where the editor shows the channel in its list, starting at 0.
-- `original_hex` is only there for people and scripts to read. Loading ignores it.
-- `source` is the texture's path as it was opened, so **it can contain folder names from your PC**. Loading ignores it.
-
-Projects from older versions still load. Settings they don't have get their default: solid channels, in the order they were saved.
+- `original_hex` is only there for people and scripts to read. Opening ignores it.
+- `texture` is the name of the texture file inside the project.
 
 ## Settings
 
 | Field | Values | Meaning |
 |---|---|---|
-| `k` | 1 to 8 | channels to create with Auto Assign |
+| `channel_count` | 1 to 8 | channels to create with Auto Assign |
 | `detail_balance` | 0 or more | detail (low) or color accuracy (high) |
 | `seed` | whole number | makes Auto Assign repeatable |
 | `alpha_threshold` | 0 to 255 | the alpha cutoff |
 | `alpha_mode` | `transparency`, `data`, `ignore` | what the alpha means |
-| `ignore_alpha` | true / false | `true` if `alpha_mode` is `ignore`. Written for older scripts, and read only if `alpha_mode` is missing |
 | `image_format` | `png`, `tga`, `bmp`, `tiff` | export type |
 
 ## Alpha edits
@@ -142,3 +152,21 @@ Each channel has its own:
 | `invert` | true / false | swap transparent and solid |
 
 They only work if `alpha_mode` is `transparency`. Test builds before 0.3.0 had one set for the whole image, in `settings`, as `alpha_strength`, `alpha_contrast` and `alpha_invert`. Loading gives those values to every channel.
+
+## Compatibility
+
+From 1.0.0 on, every 1.x version opens projects and reads exported files of every earlier 1.x version, and writes the same fields. Fields may be added; removing or renaming one waits for 2.0.
+
+`format` says which layout a file has. It's `1` now and only goes up when the layout changes. A project with a higher `format` than the app knows isn't opened: the app asks you to update instead of guessing.
+
+**Files from before 1.0** still work:
+
+| Before 1.0 | 1.0 | |
+|---|---|---|
+| `crate.cmproj.json`, without the texture | `crate.cmap` | open the texture, then **File > Use channels from a project**. The command line takes it with `--mapping` |
+| `"groups"` | `"channels"` | "group" was the old word for channel |
+| `settings.k` | `settings.channel_count` | |
+| `settings.ignore_alpha` | `settings.alpha_mode` | read only if `alpha_mode` is missing |
+| `fidelity.edges_kept` | `fidelity.detail_kept` | only in `_colors.json`, nothing reads it back |
+
+The old names are read but no longer written. Settings that older projects don't have get their default: solid channels, in the order they were saved. Version 0.4 and older can't open a `.cmap`.

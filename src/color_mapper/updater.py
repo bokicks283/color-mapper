@@ -53,8 +53,11 @@ from . import GITHUB_REPO, __version__
 
 API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases/latest"
-EXE_NAME = "ColorMaskMapper.exe"                 # as uploaded by release.ps1...
+EXE_NAME = "ColorMapper.exe"                     # as uploaded by release.ps1...
 CHECKSUM_NAME = EXE_NAME + ".sha256"             # ...with its checksum next to it
+# Before 1.0 the app was called ColorMask Mapper, and those copies look for
+# this name. release.ps1 uploads the same exe under it too, so they can update.
+OLD_EXE_NAME = "ColorMaskMapper.exe"
 
 
 class UpdateError(Exception):
@@ -96,7 +99,7 @@ def fetch_latest(timeout: float = 4.0) -> dict:
     req = urllib.request.Request(API_URL, headers={
         "Accept": "application/vnd.github+json",
         # GitHub's API requires a User-Agent; a generic tool name is enough.
-        "User-Agent": f"colormask-mapper/{__version__}",
+        "User-Agent": f"color-mapper/{__version__}",
     })
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.load(resp)
@@ -168,7 +171,7 @@ def why_not_here(info: UpdateInfo, exe: Path | None) -> str:
 
 def open_url(url: str):
     """Open a URL for reading; a context manager like ``open``."""
-    req = urllib.request.Request(url, headers={"User-Agent": f"colormask-mapper/{__version__}"})
+    req = urllib.request.Request(url, headers={"User-Agent": f"color-mapper/{__version__}"})
     return urllib.request.urlopen(req, timeout=30)
 
 
@@ -188,7 +191,7 @@ def download(info: UpdateInfo, exe: Path, progress: Callable[[int, int], bool],
     target = _side_file(exe, "new")
     try:
         with opener(info.checksum_url) as resp:
-            # The file holds "<64 hex digits>  ColorMaskMapper.exe".
+            # The file holds "<64 hex digits>  ColorMapper.exe".
             words = resp.read(1000).decode("ascii", "replace").split()
         expected = words[0].lower() if words else ""
         if not re.fullmatch(r"[0-9a-f]{64}", expected):

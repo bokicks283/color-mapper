@@ -30,7 +30,7 @@ from ctypes import wintypes
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPaintEvent, QPen
-from PySide6.QtWidgets import QAbstractButton, QFrame, QHBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QFrame, QHBoxLayout, QLabel, QWidget
 
 from . import widgets as W
 from .theme import Metrics, Palette
@@ -121,6 +121,11 @@ class TitleBar(QFrame):
         self._window = window
         self.setProperty("bar", "title")
         self.row = QHBoxLayout(self)
+        # The app's icon, before the menus. It lets clicks through, so the
+        # window can be dragged by it like by the rest of the bar.
+        self.icon = QLabel()
+        self.icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.row.addWidget(self.icon)
         for w in menus:
             self.row.addWidget(w)
         self.row.addStretch(1)
@@ -138,6 +143,9 @@ class TitleBar(QFrame):
         self.setFixedHeight(m.title_h)
         self.row.setContentsMargins(m.px(14), 0, m.px(16), 0)
         self.row.setSpacing(m.px(2))
+        size = m.px(22)
+        self.icon.setPixmap(QApplication.windowIcon().pixmap(QSize(size, size), self.devicePixelRatioF()))
+        self.icon.setContentsMargins(0, 0, m.px(8), 0)
         for b in self.buttons:
             b.set_look(m, pal)
         W.add_shadow(self, m, pal.shadow, dx=0)
